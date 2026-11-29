@@ -17,7 +17,9 @@ import (
 func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 	type credView struct {
 		ID            string `json:"id"`
+		Hint          string `json:"hint,omitempty"`
 		Status        string `json:"status"`
+		State         string `json:"state"`
 		CooldownUntil string `json:"cooldown_until,omitempty"`
 	}
 	type provView struct {
@@ -32,6 +34,7 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		TPD         int64             `json:"tpd"`
 		Headers     map[string]string `json:"headers,omitempty"`
 		PassHeaders bool              `json:"pass_headers"`
+		Enabled     bool              `json:"enabled"`
 		Available   bool              `json:"available"`
 		NextRecover string            `json:"next_recover,omitempty"`
 		Credentials []credView        `json:"credentials"`
@@ -44,15 +47,41 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 			Models: view.Models, Concurrency: view.Concurrency, RPM: view.RPM,
 			TPM: view.TPM, TPH: view.TPH, TPD: view.TPD,
 			Headers: view.Headers, PassHeaders: view.PassHeaders,
-			Available: p.Available(),
+			Enabled: !view.Disabled, Available: p.Available(),
 		}
 		v.NextRecover = p.NextRecover().Format(time.RFC3339)
 		for _, c := range p.Credentials() {
-			v.Credentials = append(v.Credentials, credView{ID: c.ID, Status: c.StatusLabel()})
+			cv := credView{ID: c.ID, Hint: credHint(c.Secret), Status: c.StatusLabel(), State: credState(c.Status)}
+			if !c.CooldownUntil.IsZero() {
+				cv.CooldownUntil = c.CooldownUntil.Format(time.RFC3339)
+			}
+			v.Credentials = append(v.Credentials, cv)
 		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": out})
+}
+
+func credState(st provider.CredStatus) string {
+	switch st {
+	case provider.CredCooling:
+		return "cooling"
+	case provider.CredDisabled:
+		return "disabled"
+	default:
+		return "active"
+	}
+}
+
+func credHint(secret string) string {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return ""
+	}
+	if len(secret) <= 10 {
+		return "••••"
+	}
+	return secret[:4] + "…" + secret[len(secret)-4:]
 }
 
 func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +98,7 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		TPD         int64             `json:"tpd"`
 		Headers     map[string]string `json:"headers"`
 		PassHeaders bool              `json:"pass_headers"`
+		Enabled     *bool             `json:"enabled"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err := dec.Decode(&req); err != nil {
@@ -97,6 +127,9 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	// 管理台创建的上游走连接层 SSRF 防护（只连公网地址）。
 	p.SetPublicOnly(true)
 	p.UpdateHeaders(req.Headers, req.PassHeaders)
+	if req.Enabled != nil {
+		p.SetEnabled(*req.Enabled)
+	}
 	s.mgr.AddProvider(p)
 	s.persistProvider(p)
 	for _, c := range p.Credentials() {
@@ -122,6 +155,8 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 		TPD         *int64            `json:"tpd"`
 		Headers     map[string]string `json:"headers"`
 		PassHeaders *bool             `json:"pass_headers"`
+		Enabled     *bool             `json:"enabled"`
+		Type        *string           `json:"type"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err := dec.Decode(&req); err != nil {
@@ -135,6 +170,12 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 		}
 		p.UpdateBaseURL(*req.BaseURL)
 		p.SetPublicOnly(true)
+	}
+	if req.Type != nil && strings.TrimSpace(*req.Type) != "" {
+		p.UpdateType(strings.TrimSpace(*req.Type))
+	}
+	if req.Enabled != nil {
+		p.SetEnabled(*req.Enabled)
 	}
 	if req.Models != nil {
 		p.UpdateModels(req.Models)
@@ -254,6 +295,69 @@ func (s *Server) handleRemoveCredential(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": credID, "deleted": true})
+}
+
+// handleSetProviderEnabled PUT /api/providers/{name}/enabled
+func (s *Server) handleSetProviderEnabled(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	p, ok := s.mgr.Get(name)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "provider not found"})
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Enabled == nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr("enabled required"))
+		return
+	}
+	p.SetEnabled(*req.Enabled)
+	s.persistProvider(p)
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "enabled": p.Enabled()})
+}
+
+// handleRestoreProvider POST /api/providers/{name}/restore
+// 手动恢复：重新启用 Provider，并把全部凭证恢复为 active、清空冷却。
+func (s *Server) handleRestoreProvider(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	p, ok := s.mgr.Get(name)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "provider not found"})
+		return
+	}
+	p.SetEnabled(true)
+	restored := p.RestoreAllCredentials()
+	s.persistProvider(p)
+	for _, c := range p.Credentials() {
+		s.persistSingleCredential(p.Name, c)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "enabled": true, "restored": restored})
+}
+
+// handleSetCredentialEnabled PUT /api/providers/{name}/credentials/{credID}/enabled
+func (s *Server) handleSetCredentialEnabled(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	credID := r.PathValue("credID")
+	p, ok := s.mgr.Get(name)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "provider not found"})
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.Enabled == nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr("enabled required"))
+		return
+	}
+	c, ok := p.SetCredentialEnabled(credID, *req.Enabled)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "credential not found"})
+		return
+	}
+	s.persistSingleCredential(name, c)
+	writeJSON(w, http.StatusOK, map[string]any{"id": credID, "enabled": *req.Enabled, "state": credState(c.Status)})
 }
 
 // validateUpstreamHeaders 校验自定义上游请求头，阻止换行注入与危险头。

@@ -136,6 +136,7 @@ func (d *DB) Migrate() error {
 			sort_order    INTEGER NOT NULL DEFAULT 0,
 			headers       TEXT NOT NULL DEFAULT '{}',
 			pass_headers  INTEGER NOT NULL DEFAULT 0,
+			disabled      INTEGER NOT NULL DEFAULT 0,
 			created_at    DATETIME NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS routes (
@@ -1124,6 +1125,7 @@ func (d *DB) migrateProvidersMeta() error {
 		{"sort_order", "INTEGER NOT NULL DEFAULT 0"},
 		{"headers", "TEXT NOT NULL DEFAULT '{}'"},
 		{"pass_headers", "INTEGER NOT NULL DEFAULT 0"},
+		{"disabled", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, add := range adds {
 		if columns[add.name] {
@@ -1164,6 +1166,7 @@ type ProviderRow struct {
 	SortOrder   int
 	Headers     map[string]string
 	PassHeaders bool
+	Disabled    bool
 	CreatedAt   time.Time
 }
 
@@ -1194,17 +1197,17 @@ func (d *DB) UpsertProvider(p *ProviderRow) error {
 	}
 	_, err = d.sql.Exec(`
 		INSERT INTO providers (id, name, type, base_url, models, timeout, cooldown,
-			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, disabled, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET
 			id=excluded.id, type=excluded.type, base_url=excluded.base_url,
 			models=excluded.models, timeout=excluded.timeout, cooldown=excluded.cooldown,
 			concurrency=excluded.concurrency, rpm=excluded.rpm,
 			tpm=excluded.tpm, tph=excluded.tph, tpd=excluded.tpd,
 			sort_order=excluded.sort_order, headers=excluded.headers,
-			pass_headers=excluded.pass_headers`,
+			pass_headers=excluded.pass_headers, disabled=excluded.disabled`,
 		p.ID, p.Name, p.Type, p.BaseURL, string(models), p.Timeout, p.Cooldown,
-		p.Concurrency, p.RPM, p.TPM, p.TPH, p.TPD, p.SortOrder, string(headerJSON), boolInt(p.PassHeaders), p.CreatedAt,
+		p.Concurrency, p.RPM, p.TPM, p.TPH, p.TPD, p.SortOrder, string(headerJSON), boolInt(p.PassHeaders), boolInt(p.Disabled), p.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert provider: %w", err)
@@ -1216,7 +1219,7 @@ func (d *DB) UpsertProvider(p *ProviderRow) error {
 func (d *DB) ListProviders() ([]*ProviderRow, error) {
 	rows, err := d.sql.Query(`
 		SELECT id, name, type, base_url, models, timeout, cooldown,
-			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, created_at
+			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, disabled, created_at
 		FROM providers ORDER BY sort_order, created_at`)
 	if err != nil {
 		return nil, fmt.Errorf("list providers: %w", err)
@@ -1231,16 +1234,18 @@ func (d *DB) ListProviders() ([]*ProviderRow, error) {
 			cool     sql.NullString
 			headers  sql.NullString
 			passFlag int
+			disabled int
 		)
 		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.BaseURL, &models,
 			&timeout, &cool, &p.Concurrency, &p.RPM,
-			&p.TPM, &p.TPH, &p.TPD, &p.SortOrder, &headers, &passFlag, &p.CreatedAt); err != nil {
+			&p.TPM, &p.TPH, &p.TPD, &p.SortOrder, &headers, &passFlag, &disabled, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.ModelSpecs, p.Models = parseProviderModels(models)
 		p.Timeout = timeout.String
 		p.Cooldown = cool.String
 		p.PassHeaders = passFlag != 0
+		p.Disabled = disabled != 0
 		if headers.Valid && strings.TrimSpace(headers.String) != "" {
 			_ = json.Unmarshal([]byte(headers.String), &p.Headers)
 		}

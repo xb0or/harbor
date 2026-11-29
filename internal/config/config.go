@@ -134,7 +134,12 @@ type ProviderConfig struct {
 	Headers map[string]string `yaml:"headers"`
 	// PassHeaders 为 true 时透传客户端请求头（排除鉴权/内容类型等敏感头）。
 	PassHeaders bool `yaml:"pass_headers"`
+	// Enabled 控制该 Provider 是否参与路由；省略 = true。
+	Enabled *bool `yaml:"enabled"`
 }
+
+// IsEnabled 返回配置中的启用状态（默认 true）。
+func (p ProviderConfig) IsEnabled() bool { return p.Enabled == nil || *p.Enabled }
 
 // Route 模型映射：统一模型名 -> 可用 providers 列表（按顺序优先）。
 // 支持两种写法（可共存，Mappings 优先）：

@@ -147,6 +147,7 @@ func buildTestServerWithServer(t *testing.T, cfg *config.Config, up *httptest.Se
 			cfg.Limits.RequestTimeoutDuration(), cfg.Limits.ProviderCooldownDuration(),
 			pc.Concurrency, pc.RPM, pc.TPM, pc.TPH, pc.TPD,
 		))
+		providers[len(providers)-1].SetEnabled(pc.IsEnabled())
 	}
 	mgr := provider.NewManager(providers, mappings)
 	exec := executor.New(mgr, cfg.Limits.MaxProviderAttempts, cfg.Limits.BackoffBaseDuration(), cfg.Limits.ProviderCooldownDuration())

@@ -845,48 +845,51 @@
     renderProviders();
   }
 
+  function providerStatus(p) {
+    if (!p.enabled) return "disabled";
+    if (p.available) return "active";
+    if ((p.credentials || []).some(function (c) { return c.state === "cooling"; })) return "cooling";
+    return "unavailable";
+  }
+
+  function credStateBadge(c) {
+    return statusBadge(c.state || "active");
+  }
+
   function providerRow(p) {
-    var creds = (p.credentials || []).map(function (c) {
-      return '<div class="cred-row"><span class="id">' + esc(c.id) + '</span>' +
-        statusBadge(c.status) +
-        '<button type="button" class="icon-btn danger" data-act="prov.credRemove" data-name="' + esc(p.name) + '" data-cred="' + esc(c.id) + '" aria-label="移除凭证">' + icon("x") + '</button></div>';
-    }).join("") || '<p class="hint">还没有凭证，添加后即可转发。</p>';
-    var models = (p.models || []).map(function (m) { return '<span class="chip">' + esc(m) + '</span>'; }).join("") || '<span class="hint">未限制模型范围</span>';
+    var creds = p.credentials || [];
+    var active = creds.filter(function (c) { return c.state === "active"; }).length;
     var limits = [["并发", p.concurrency], ["RPM", p.rpm], ["TPM", p.tpm], ["TPH", p.tph], ["TPD", p.tpd]]
       .map(function (x) { return '<span><b>' + esc(x[0]) + '</b> ' + (Number(x[1]) > 0 ? num(x[1]) : "∞") + "</span>"; }).join("");
-    var headers = Object.keys(p.headers || {}).length ? Object.keys(p.headers).join(", ") : "默认";
-    return '<article class="provider-row" draggable="true" data-name="' + esc(p.name) + '">' +
+    var status = providerStatus(p);
+    var restore = (!p.enabled || !p.available) ?
+      '<button type="button" class="btn ghost sm" data-act="prov.restore" data-name="' + esc(p.name) + '" title="启用并恢复全部凭证">' + icon("refresh") + '恢复</button>' : "";
+    return '<article class="provider-row' + (p.enabled ? "" : " is-disabled") + '" draggable="true" data-name="' + esc(p.name) + '">' +
       '<div class="provider-row-head">' +
       '<span class="drag-handle" title="拖动调整优先级" aria-hidden="true">⠿</span>' +
       '<div class="provider-identity"><div class="provider-name">' + esc(p.name) + '</div><div class="provider-type">' + esc(p.type) + '</div></div>' +
-      statusBadge(p.available ? "active" : "unavailable") +
+      '<div class="provider-state"><label class="switch" title="' + (p.enabled ? "停用该上游" : "启用该上游") + '"><input type="checkbox" data-change="prov.enabled" data-name="' + esc(p.name) + '"' + (p.enabled ? " checked" : "") + ' aria-label="启用或停用上游"><span class="track"></span></label>' + statusBadge(status) + '<span class="hint">' + active + "/" + creds.length + " 凭证</span></div>" +
       '<div class="provider-url mono" title="' + esc(p.base_url) + '">' + esc(p.base_url) + '</div>' +
       '<div class="provider-limits">' + limits + '</div>' +
-      '<div class="provider-actions"><button type="button" class="btn ghost sm" data-act="prov.edit" data-name="' + esc(p.name) + '">' + icon("sliders-horizontal") + '编辑</button>' +
+      '<div class="provider-actions">' + restore +
+      '<button type="button" class="btn ghost sm" data-act="prov.settings" data-name="' + esc(p.name) + '">' + icon("sliders-horizontal") + '设置</button>' +
       '<button type="button" class="icon-btn danger" data-act="prov.remove" data-name="' + esc(p.name) + '" aria-label="删除上游">' + icon("trash-2") + '</button></div>' +
-      '</div>' +
-      '<div class="provider-row-body">' +
-      '<div class="provider-section"><h4>模型范围</h4><div class="cell">' + models + '</div></div>' +
-      '<div class="provider-section"><h4>访问凭证</h4>' + creds +
-      '<form class="inline-form" data-form="prov.credAdd" data-name="' + esc(p.name) + '">' +
-      '<input class="ctl" type="password" name="secret" autocomplete="new-password" placeholder="输入上游 API Key" required>' +
-      '<button type="submit" class="btn ghost sm">' + icon("plus") + '添加</button></form></div>' +
-      '<div class="provider-section"><h4>请求头</h4><span class="hint">' + esc(headers) + (p.pass_headers ? " · 透传客户端头" : "") + '</span></div>' +
       '</div></article>';
   }
 
   function renderProviders() {
     var list = state.providers;
-    var available = list.filter(function (p) { return p.available; }).length;
+    var available = list.filter(function (p) { return p.enabled && p.available; }).length;
+    var disabled = list.filter(function (p) { return !p.enabled; }).length;
     var creds = list.reduce(function (s, p) { return s + (p.credentials || []).length; }, 0);
     var models = list.reduce(function (s, p) { return s + (p.models || []).length; }, 0);
 
     el.pages.providers.innerHTML =
-      pageHead("HARBOR / UPSTREAM", "上游服务", "列表顺序即优先级；拖动行调整顺序。模型映射在「模型」页维护。",
+      pageHead("HARBOR / UPSTREAM", "上游服务", "列表顺序即优先级；开关控制是否参与路由，设置面板管理凭证、请求头与限流。",
         '<button type="button" class="btn ghost" data-act="prov.reload">' + icon("refresh") + '刷新</button>' +
         '<button type="button" class="btn" data-act="prov.create">' + icon("plus") + '连接上游</button>') +
       '<div class="stats">' +
-      statCard("server", "可用上游", available + " / " + list.length, "当前可接受请求") +
+      statCard("server", "可用上游", available + " / " + list.length, disabled ? disabled + " 个已停用" : "当前可接受请求") +
       statCard("key", "访问凭证", num(creds), "已配置的上游 Key") +
       statCard("layers-3", "模型声明", num(models), "跨上游合计") +
       '</div>' +
@@ -933,6 +936,67 @@
     });
   }
 
+  function providerSettings(p) {
+    var creds = p.credentials || [];
+    var credRows = creds.map(function (c) {
+      var state = c.state || "active";
+      return '<div class="ps-cred">' +
+        '<div class="ps-cred-main"><span class="mono">' + esc(c.hint || c.id) + '</span><span class="hint">' + esc(c.id) + '</span></div>' +
+        statusBadge(state) +
+        '<label class="switch" title="' + (state === "disabled" ? "启用该凭证" : "停用该凭证") + '"><input type="checkbox" data-change="prov.credEnabled" data-name="' + esc(p.name) + '" data-cred="' + esc(c.id) + '"' + (state !== "disabled" ? " checked" : "") + ' aria-label="启用或停用凭证"><span class="track"></span></label>' +
+        (state !== "active" ? '<button type="button" class="btn ghost sm" data-act="prov.credRestore" data-name="' + esc(p.name) + '" data-cred="' + esc(c.id) + '">' + icon("refresh") + '恢复</button>' : "") +
+        '<button type="button" class="icon-btn danger" data-act="prov.credRemove" data-name="' + esc(p.name) + '" data-cred="' + esc(c.id) + '" aria-label="移除凭证">' + icon("trash-2") + '</button>' +
+        '</div>';
+    }).join("") || '<p class="hint">还没有凭证，添加后即可转发。</p>';
+
+    var limits = [["concurrency", "并发请求"], ["rpm", "请求 / 分钟"], ["tpm", "Tokens / 分钟"], ["tph", "Tokens / 小时"], ["tpd", "Tokens / 天"]]
+      .map(function (l) {
+        return '<label class="field"><span>' + esc(l[1]) + '</span><input class="ctl" name="' + l[0] + '" type="number" min="0" step="1" value="' + esc(String(p[l[0]] || 0)) + '"></label>';
+      }).join("");
+    var headerText = Object.keys(p.headers || {}).map(function (k) { return k + ": " + p.headers[k]; }).join("\n");
+    var status = providerStatus(p);
+
+    return '<div data-form="prov.save" data-name="' + esc(p.name) + '">' +
+      '<div class="ps-hero"><div class="ps-hero-main"><div class="req-badges">' + statusBadge(status) +
+      '<span class="badge">' + esc(p.type) + '</span>' + (p.available ? "" : '<span class="badge warn">不可用</span>') + '</div>' +
+      '<div class="ps-title">' + esc(p.name) + '</div><div class="ps-url mono">' + esc(p.base_url) + '</div></div>' +
+      '<div class="ps-hero-actions"><label class="switch"><input type="checkbox" data-change="prov.enabled" data-name="' + esc(p.name) + '"' + (p.enabled ? " checked" : "") + ' aria-label="启用或停用上游"><span class="track"></span><span>参与路由</span></label>' +
+      '<button type="button" class="btn ghost sm" data-act="prov.restore" data-name="' + esc(p.name) + '">' + icon("refresh") + '手动恢复</button></div></div>' +
+      '<div class="ps-grid">' +
+      '<section class="ps-section"><h4>基本信息</h4>' +
+      '<label class="field"><span>接口类型</span><select class="ctl" name="type">' + PROV_TYPES.map(function (t) { return '<option value="' + t + '"' + (t === p.type ? " selected" : "") + '>' + t + '</option>'; }).join("") + '</select></label>' +
+      '<label class="field"><span>服务地址</span><input class="ctl" name="base_url" type="url" required value="' + esc(p.base_url || "") + '"></label>' +
+      '<div class="field"><span>模型范围</span><div class="ps-model-link"><strong>' + (p.models || []).length + ' 个启用模型</strong><button type="button" class="btn ghost sm" data-act="prov.models" data-name="' + esc(p.name) + '">模型管理</button></div><span class="hint">模型启用、能力与统一名映射在「模型」页维护，保存设置不会覆盖模型声明。</span></div>' +
+      '</section>' +
+      '<section class="ps-section"><h4>请求头</h4>' +
+      '<label class="field"><span>自定义请求头</span><textarea class="ctl" name="headers" rows="5" placeholder="X-Title: Harbor">' + esc(headerText) + '</textarea><span class="hint">每行 Key: Value；同名单头会覆盖默认值。</span></label>' +
+      '<label class="check"><input type="checkbox" name="pass_headers"' + (p.pass_headers ? " checked" : "") + '> 透传客户端请求头（排除鉴权 / Cookie / 连接级头）</label>' +
+      '</section>' +
+      '<section class="ps-section"><h4>限流</h4><div class="setting-form">' + limits + '</div></section>' +
+      '<section class="ps-section"><h4>访问凭证</h4>' + credRows +
+      '<form class="inline-form" data-form="prov.credAdd" data-name="' + esc(p.name) + '"><input class="ctl" type="password" name="secret" autocomplete="new-password" placeholder="输入上游 API Key" required><button type="submit" class="btn ghost sm">' + icon("plus") + '添加</button></form>' +
+      '<p class="hint">禁用/冷却中的凭证可点「恢复」立即清空状态；测试模型不会改变凭证状态。</p></section>' +
+      '</div></div>';
+  }
+
+  function openProviderSettings(name) {
+    var p = state.providers.filter(function (x) { return x.name === name; })[0];
+    if (!p) return;
+    openModal({
+      title: "上游设置 · " + name,
+      xwide: true,
+      body: providerSettings(p),
+      foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" data-act="prov.save">保存</button>'
+    });
+  }
+
+  async function refreshProviderSettings(name) {
+    await loadProviders();
+    if (el.modal.hidden) return;
+    var p = state.providers.filter(function (x) { return x.name === name; })[0];
+    if (p) el.modalBody.innerHTML = providerSettings(p);
+  }
+
   function providerForm(p) {
     var creating = !p;
     p = p || {};
@@ -963,27 +1027,70 @@
     });
   };
 
+  actions["prov.settings"] = function (btn) {
+    openProviderSettings(btn.getAttribute("data-name"));
+  };
+
   actions["prov.edit"] = function (btn) {
+    openProviderSettings(btn.getAttribute("data-name"));
+  };
+
+  actions["prov.models"] = function (btn) {
     var name = btn.getAttribute("data-name");
-    var p = state.providers.filter(function (x) { return x.name === name; })[0];
-    if (!p) return;
-    openModal({
-      title: "编辑 " + name,
-      wide: true,
-      body: providerForm(p),
-      foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" data-act="prov.save">保存</button>'
+    state.models.provider = name;
+    try { localStorage.setItem(PROV_KEY, name); } catch (e) { /* 忽略 */ }
+    closeModal();
+    setTab("models");
+  };
+
+  actions["prov.restore"] = function (btn) {
+    var name = btn.getAttribute("data-name");
+    busy(btn, async function () {
+      var data = await api("/api/providers/" + encodeURIComponent(name) + "/restore", { method: "POST", body: "{}" });
+      toast("已恢复 " + name + (data.restored ? " · " + data.restored + " 个凭证" : ""));
+      await refreshProviderSettings(name);
+    });
+  };
+
+  changes["prov.enabled"] = function (input) {
+    var name = input.getAttribute("data-name");
+    var enabled = input.checked;
+    api("/api/providers/" + encodeURIComponent(name) + "/enabled", { method: "PUT", body: JSON.stringify({ enabled: enabled }) })
+      .then(function () { toast(enabled ? "已启用 " + name : "已停用 " + name); return refreshProviderSettings(name); })
+      .catch(function (e) { input.checked = !enabled; toast(e.message, true); });
+  };
+
+  changes["prov.credEnabled"] = function (input) {
+    var name = input.getAttribute("data-name");
+    var cred = input.getAttribute("data-cred");
+    var enabled = input.checked;
+    api("/api/providers/" + encodeURIComponent(name) + "/credentials/" + encodeURIComponent(cred) + "/enabled", { method: "PUT", body: JSON.stringify({ enabled: enabled }) })
+      .then(function () { toast(enabled ? "凭证已启用" : "凭证已停用"); return refreshProviderSettings(name); })
+      .catch(function (e) { input.checked = !enabled; toast(e.message, true); });
+  };
+
+  actions["prov.credRestore"] = function (btn) {
+    var name = btn.getAttribute("data-name");
+    var cred = btn.getAttribute("data-cred");
+    busy(btn, async function () {
+      await api("/api/providers/" + encodeURIComponent(name) + "/credentials/" + encodeURIComponent(cred) + "/enabled", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+      toast("凭证已恢复");
+      await refreshProviderSettings(name);
     });
   };
 
   actions["prov.save"] = function (btn) {
-    var form = $('form[data-form="prov.save"]');
+    var form = $('[data-form="prov.save"]');
     var name = form.getAttribute("data-name");
     busy(btn, async function () {
       var body = {};
       var base = form.querySelector('[name="base_url"]').value.trim();
       if (!base) throw new Error("请填写服务地址");
       body.base_url = base;
-      body.models = (form.querySelector('[name="models"]').value || "").split(/[,，\s]+/).filter(Boolean);
+      var typeNode = form.querySelector('[name="type"]');
+      if (typeNode && typeNode.value) body.type = typeNode.value;
+      var modelsNode = form.querySelector('[name="models"]');
+      if (modelsNode) body.models = (modelsNode.value || "").split(/[,，\s]+/).filter(Boolean);
       var headerLines = (form.querySelector('[name="headers"]').value || "").split(/\r?\n/);
       var headers = {};
       headerLines.forEach(function (line) {
@@ -1039,7 +1146,7 @@
     busy(btn, async function () {
       await api("/api/providers/" + encodeURIComponent(name) + "/credentials", { method: "POST", body: JSON.stringify({ secret: secret }) });
       toast("凭证已添加");
-      await loadProviders();
+      await refreshProviderSettings(name);
     });
   };
 
@@ -1054,7 +1161,9 @@
         await api("/api/providers/" + encodeURIComponent(name) + "/credentials/" + encodeURIComponent(cred), { method: "DELETE" });
         toast("凭证已移除");
       },
-      after: loadProviders
+      after: async function () {
+        await refreshProviderSettings(name);
+      }
     });
   };
 
@@ -1107,7 +1216,8 @@
       '<div class="cell col-caps">' + caps + '</div>' +
       '<div class="cell col-cost"><input class="ctl cost-input" type="number" min="0.05" max="10" step="0.05" data-change="model.cost" data-id="' + esc(m.id) + '" value="' + esc(String(m.concurrency_cost || 1)) + '" aria-label="并发系数" title="每次请求占用的并发槽；默认 1.0"></div>' +
       '<div class="cell">' + map + '</div>' +
-      '<div class="cell">' +
+      '<div class="cell col-actions">' +
+      '<button type="button" class="icon-btn" data-act="model.test" data-id="' + esc(m.id) + '" title="测试模型" aria-label="测试模型">' + icon("zap") + '</button>' +
       '<label class="switch" title="' + (m.enabled ? "禁用（不参与路由）" : "启用") + '"><input type="checkbox" data-change="model.enabled" data-id="' + esc(m.id) + '"' + (m.enabled ? " checked" : "") + ' aria-label="启用/禁用"><span class="track"></span></label>' +
       '<button type="button" class="icon-btn danger" data-act="model.remove" data-id="' + esc(m.id) + '" aria-label="移除模型">' + icon("trash-2") + '</button></div></div>';
   }
@@ -1482,6 +1592,84 @@
       }
     });
   };
+
+  actions["model.test"] = function (btn) {
+    var id = btn.getAttribute("data-id");
+    var m = findModel(id);
+    var p = state.providers.filter(function (x) { return x.name === state.models.provider; })[0];
+    if (!m || !p) return;
+    var creds = p.credentials || [];
+    var credOptions = creds.map(function (c) {
+      var state = c.state || "active";
+      var label = state === "active" ? "可用" : state === "cooling" ? "冷却中" : "已禁用";
+      return '<option value="' + esc(c.id) + '"' + (state === "active" ? " selected" : "") + '>' + esc(c.hint || c.id) + " · " + label + "</option>";
+    }).join("");
+    var body = '<div class="test-form">' +
+      '<div class="test-target"><div><span class="hint">上游提供方</span><strong>' + esc(p.name) + '</strong></div><div><span class="hint">模型 ID</span><strong class="mono">' + esc(m.id) + '</strong></div></div>' +
+      '<div class="setting-form">' +
+      '<label class="field"><span>测试凭证</span><select class="ctl" id="test-credential">' + (credOptions || '<option value="">无可用凭证</option>') + '</select><span class="hint">测试失败不会冷却或禁用凭证。</span></label>' +
+      '<label class="field"><span>思考等级</span><select class="ctl" id="test-thinking"><option value="auto">跟随模型 / 不指定</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></label>' +
+      '</div>' +
+      '<label class="field"><span>系统提示词</span><textarea class="ctl" id="test-system" rows="3" placeholder="留空则不发送"></textarea></label>' +
+      '<label class="field"><span>用户提示词</span><textarea class="ctl" id="test-prompt" rows="3">你好</textarea></label>' +
+      '<label class="check"><input type="checkbox" id="test-stream" checked> 流式请求（SSE）</label>' +
+      '<div id="model-test-result" class="test-result"><p class="hint">点击「开始测试」向上游发送一次真实请求。</p></div>' +
+      '</div>';
+    openModal({
+      title: "测试模型 · " + id,
+      xwide: true,
+      body: body,
+      foot: '<button type="button" class="btn ghost" data-act="modal.close">关闭</button><button type="button" class="btn" id="model-test-run">' + icon("zap") + '开始测试</button>',
+      onMount: function () {
+        $("#model-test-run").onclick = function () {
+          var run = this;
+          busy(run, async function () { await runModelTest(p.name, m.id); });
+        };
+      }
+    });
+  };
+
+  async function runModelTest(providerName, modelID) {
+    var result = $("#model-test-result");
+    if (!result) return;
+    result.innerHTML = '<p class="hint">正在请求上游…</p>';
+    var payload = {
+      model: modelID,
+      credential_id: ($("#test-credential") || {}).value || "",
+      system: (($("#test-system") || {}).value || "").trim(),
+      prompt: (($("#test-prompt") || {}).value || "").trim() || "你好",
+      stream: !!(($("#test-stream") || {}).checked),
+      thinking: ($("#test-thinking") || {}).value || "auto"
+    };
+    try {
+      var data = await api("/api/providers/" + encodeURIComponent(providerName) + "/models/test", { method: "POST", body: JSON.stringify(payload) });
+      renderModelTestResult(result, data);
+    } catch (e) {
+      result.innerHTML = '<div class="note err">' + esc(e.message) + "</div>";
+    }
+  }
+
+  function renderModelTestResult(wrap, data) {
+    if (!data || !data.ok) {
+      wrap.innerHTML = '<div class="test-bad"><strong>测试失败</strong><p>' + esc((data && data.error) || "上游没有返回结果") + "</p>" +
+        (data && data.raw ? '<pre>' + esc(data.raw) + "</pre>" : "") + "</div>";
+      return;
+    }
+    var usage = data.usage || {};
+    var tokens = (usage.prompt_tokens || usage.completion_tokens || usage.total_tokens) ?
+      '<span>入 ' + num(usage.prompt_tokens) + " · 出 " + num(usage.completion_tokens) + " · 共 " + num(usage.total_tokens) + "</span>" : "";
+    var html = '<div class="test-ok"><strong>测试通过</strong><span>' + esc(String(data.status || 200)) + '</span><span>' + fmtMs(data.latency_ms || 0) + "</span>" + tokens + "</div>";
+    if (data.reasoning) {
+      html += '<div class="test-block"><h5>思考</h5><pre class="reasoning">' + esc(data.reasoning) + "</pre></div>";
+    }
+    if (data.content) {
+      html += '<div class="test-block"><h5>输出</h5><pre>' + esc(data.content) + "</pre></div>";
+    }
+    if (!data.reasoning && !data.content) {
+      html += '<p class="hint">上游返回成功，但没有文本内容。</p>';
+    }
+    wrap.innerHTML = html;
+  }
 
   actions["model.probe"] = function () {
     state.models.pick = {};

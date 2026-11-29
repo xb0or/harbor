@@ -10,7 +10,7 @@ func TestProviderMetaRoundTrip(t *testing.T) {
 	if err := d.UpsertProvider(&ProviderRow{
 		ID: "p", Name: "p", Type: "openai-compatible", BaseURL: "https://api.example.com/v1",
 		Models: []string{"m"}, ModelSpecs: []ModelSpec{{ID: "m"}},
-		SortOrder: 3, Headers: map[string]string{"X-Title": "Harbor"}, PassHeaders: true,
+		SortOrder: 3, Headers: map[string]string{"X-Title": "Harbor"}, PassHeaders: true, Disabled: true,
 		CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
@@ -20,7 +20,7 @@ func TestProviderMetaRoundTrip(t *testing.T) {
 		t.Fatalf("rows=%v err=%v", rows, err)
 	}
 	got := rows[0]
-	if got.SortOrder != 3 || !got.PassHeaders || got.Headers["X-Title"] != "Harbor" {
+	if got.SortOrder != 3 || !got.PassHeaders || !got.Disabled || got.Headers["X-Title"] != "Harbor" {
 		t.Fatalf("provider meta lost: %+v", got)
 	}
 

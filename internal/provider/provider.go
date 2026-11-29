@@ -171,6 +171,8 @@ type Snapshot struct {
 	PublicOnly  bool
 	Headers     map[string]string
 	PassHeaders bool
+	// Disabled 为 true 时 Provider 不参与路由；直接调用 Execute（管理台测试）仍可用。
+	Disabled bool
 }
 
 func (p *Provider) Snapshot() Snapshot {
@@ -191,6 +193,7 @@ func (p *Provider) Snapshot() Snapshot {
 		PublicOnly:  p.PublicOnly,
 		Headers:     cloneHeaders(p.Headers),
 		PassHeaders: p.PassHeaders,
+		Disabled:    p.Disabled,
 	}
 }
 
@@ -250,6 +253,7 @@ type Provider struct {
 	PublicOnly  bool
 	Headers     map[string]string
 	PassHeaders bool
+	Disabled    bool
 
 	mu    sync.RWMutex
 	creds []*Credential
@@ -412,6 +416,57 @@ func (p *Provider) HeaderConfig() (map[string]string, bool) {
 	return cloneHeaders(p.Headers), p.PassHeaders
 }
 
+// SetEnabled 切换 Provider 是否参与路由（false = 手动禁用）。
+func (p *Provider) SetEnabled(enabled bool) {
+	p.mu.Lock()
+	p.Disabled = !enabled
+	p.mu.Unlock()
+}
+
+// Enabled 返回 Provider 是否参与路由。
+func (p *Provider) Enabled() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return !p.Disabled
+}
+
+// SetCredentialEnabled 手动启用/禁用单个凭证；启用即清除冷却，用于手动恢复。
+func (p *Provider) SetCredentialEnabled(id string, enabled bool) (*Credential, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.creds {
+		if c.ID != id {
+			continue
+		}
+		if enabled {
+			c.Status = CredActive
+			c.CooldownUntil = time.Time{}
+		} else {
+			c.Status = CredDisabled
+			c.CooldownUntil = time.Time{}
+		}
+		copy := *c
+		return &copy, true
+	}
+	return nil, false
+}
+
+// RestoreAllCredentials 将所有凭证恢复为 active 并清除冷却，返回恢复数量。
+func (p *Provider) RestoreAllCredentials() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, c := range p.creds {
+		if c.Status != CredActive || !c.CooldownUntil.IsZero() {
+			n++
+		}
+		c.Status = CredActive
+		c.CooldownUntil = time.Time{}
+	}
+	return n
+}
+
+// UpdateType 更新上游协议类型。
 func (p *Provider) UpdateType(typ string) {
 	if typ == "" {
 		return
@@ -552,10 +607,13 @@ func (p *Provider) RemoveCredential(id string) bool {
 	return false
 }
 
-// Available 是否有至少一个可用凭证（active 且未冷却）。
+// Available 是否有至少一个可用凭证（active 且未冷却）；Provider 被禁用时恒为 false。
 func (p *Provider) Available() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
+	if p.Disabled {
+		return false
+	}
 	now := time.Now()
 	for _, c := range p.creds {
 		if c.Status == CredActive || (c.Status == CredCooling && c.CooldownUntil.Before(now)) {
@@ -570,6 +628,9 @@ func (p *Provider) NextRecover() time.Time {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	now := time.Now()
+	if p.Disabled {
+		return now
+	}
 	var earliest time.Time
 	for _, c := range p.creds {
 		if c.Status == CredActive {
@@ -604,6 +665,26 @@ func (p *Provider) pick() (*Credential, bool) {
 		}
 	}
 	return nil, false
+}
+
+// pickID 按 ID 取凭证（含冷却/禁用状态），仅用于管理台测试。
+func (p *Provider) pickID(id string) (*Credential, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.creds {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return nil, false
+}
+
+// penalize 记录失败；NoPenalty 时跳过状态变更。
+func (p *Provider) penalize(cred *Credential, cls normalize.Class, noPenalty bool, retryAt ...time.Time) time.Time {
+	if noPenalty {
+		return time.Time{}
+	}
+	return p.markFail(cred, cls, retryAt...)
 }
 
 // markFail 根据错误类别更新凭证状态。
@@ -801,7 +882,7 @@ func (m *Manager) UpstreamModelFor(model, providerName string) (string, bool) {
 		return "", false
 	}
 	p, ok := m.Get(providerName)
-	if !ok || !p.SupportsModel(model) {
+	if !ok || !p.Enabled() || !p.SupportsModel(model) {
 		return "", false
 	}
 	return model, true
@@ -837,6 +918,9 @@ func (m *Manager) ModelProviders(model string) []*Provider {
 			if !ok {
 				continue
 			}
+			if !p.Enabled() {
+				continue
+			}
 			// 显式映射同样尊重「禁用」：声明存在且被禁用时不再参与路由。
 			upstream := r.UpstreamModel
 			if upstream == "" {
@@ -855,7 +939,7 @@ func (m *Manager) ModelProviders(model string) []*Provider {
 	providers := m.Providers()
 	var out []*Provider
 	for _, p := range providers {
-		if p.SupportsModel(model) {
+		if p.Enabled() && p.SupportsModel(model) {
 			out = append(out, p)
 		}
 	}
@@ -897,13 +981,32 @@ func (m *Manager) PublicModels() []string {
 
 	unified := make(map[string]bool, len(mappings))
 	upstreamOnly := map[string]bool{}
+	byName := make(map[string]*Provider, len(providers))
+	for _, p := range providers {
+		byName[p.Name] = p
+	}
 	for model, routes := range mappings {
-		unified[model] = true
+		usable := false
 		for _, r := range routes {
+			p := byName[r.Provider]
+			if p == nil || !p.Enabled() {
+				continue
+			}
+			upstream := r.UpstreamModel
+			if upstream == "" {
+				upstream = model
+			}
+			if spec, declared := p.ModelSpec(upstream); declared && !spec.IsEnabled() {
+				continue
+			}
+			usable = true
 			// upstream_model 为空表示同名直通，不算“被映射走”。
 			if r.UpstreamModel != "" && r.UpstreamModel != model {
 				upstreamOnly[r.UpstreamModel] = true
 			}
+		}
+		if usable {
+			unified[model] = true
 		}
 	}
 
@@ -912,6 +1015,9 @@ func (m *Manager) PublicModels() []string {
 		visible[model] = true
 	}
 	for _, p := range providers {
+		if !p.Enabled() {
+			continue
+		}
 		for _, spec := range p.ModelSpecs() {
 			if !spec.IsEnabled() {
 				continue
@@ -941,11 +1047,17 @@ func (m *Manager) ModelSpec(model string) (ModelSpec, bool) {
 	}
 	m.mu.RUnlock()
 	for _, p := range providers {
+		if !p.Enabled() {
+			continue
+		}
 		if spec, ok := p.ModelSpec(model); ok {
 			return spec, true
 		}
 	}
 	for _, p := range providers {
+		if !p.Enabled() {
+			continue
+		}
 		up := m.UpstreamModel(model, p.Name)
 		if up == "" || up == model {
 			continue
@@ -1107,6 +1219,10 @@ type Request struct {
 	PhaseHook func(phase string)
 	// InboundHeaders 是客户端原始请求头，供 Provider 的透传开关使用。
 	InboundHeaders http.Header
+	// CredentialID 指定使用哪个凭证（管理台测试/手动恢复）；空 = 正常轮询。
+	CredentialID string
+	// NoPenalty 为 true 时，失败不改变凭证状态（管理台模型测试用）。
+	NoPenalty bool
 }
 
 // parseRetryAfter 解析 delta-seconds / HTTP-date；无效、过期或超出 Duration 范围则忽略。
@@ -1127,7 +1243,13 @@ func parseRetryAfter(value string, now time.Time) time.Time {
 
 // Execute 执行一次上游调用。错误均为 normalize.Error。
 func (p *Provider) Execute(ctx context.Context, req *Request) (*Response, error) {
-	cred, ok := p.pick()
+	var cred *Credential
+	var ok bool
+	if req.CredentialID != "" {
+		cred, ok = p.pickID(req.CredentialID)
+	} else {
+		cred, ok = p.pick()
+	}
 	if !ok {
 		return nil, normalize.Upstream(p.Name, 503, "no available credential")
 	}
@@ -1252,13 +1374,13 @@ func (p *Provider) Execute(ctx context.Context, req *Request) (*Response, error)
 			he.Class = normalize.ClassTimeout
 			he.Retryable = true
 			he.Provider = p.Name
-			p.markFail(cred, he.Class)
+			p.penalize(cred, he.Class, req.NoPenalty)
 			return nil, he
 		}
 		he := normalize.Upstream(p.Name, 0, err.Error())
 		he.Class = normalize.ClassTimeout
 		he.Retryable = true
-		p.markFail(cred, he.Class)
+		p.penalize(cred, he.Class, req.NoPenalty)
 		return nil, he
 	}
 
@@ -1281,7 +1403,7 @@ func (p *Provider) Execute(ctx context.Context, req *Request) (*Response, error)
 		// 标记与 Retryable 解耦：429/5xx/timeout → 冷却；401/403 →
 		// 凭证必须禁用（即使该错误本身不可重试，禁用后下一次尝试才能
 		// 绕过坏凭证选到备用出口）。markFail 内部对未知类保守不标记。
-		he.RetryAt = p.markFail(cred, he.Class, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
+		he.RetryAt = p.penalize(cred, he.Class, req.NoPenalty, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()))
 		return nil, he
 	}
 
@@ -1328,14 +1450,14 @@ func (p *Provider) Execute(ctx context.Context, req *Request) (*Response, error)
 		he := normalize.Upstream(p.Name, 0, fmt.Sprintf("read response: %v", err))
 		he.Class = normalize.ClassTimeout
 		he.Retryable = true
-		p.markFail(cred, he.Class)
+		p.penalize(cred, he.Class, req.NoPenalty)
 		return nil, he
 	}
 	if len(body) > maxResponseBody {
 		he := normalize.Upstream(p.Name, 0, "upstream response body exceeds limit")
 		he.Class = normalize.ClassUnknown
 		he.Retryable = false
-		p.markFail(cred, he.Class)
+		p.penalize(cred, he.Class, req.NoPenalty)
 		return nil, he
 	}
 	out := &Response{StatusCode: resp.StatusCode, Header: resp.Header, Body: body, HeaderMs: headerMs, ContentType: contentType}

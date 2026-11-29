@@ -49,6 +49,7 @@ providers:
   - name: openai
     type: openai-compatible
     base_url: https://api.openai.com/v1
+    enabled: true          # 管理台可热改；false = 不参与路由
     credentials:
       - ${OPENAI_API_KEY}
     concurrency: 2       # 上游账号并发上限

@@ -111,6 +111,8 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 | 协议 | `POST /v1/chat/completions` 直通；`/v1/responses`、`/v1/messages` 桥接到 chat/completions；`/v1/embeddings`；`GET /v1/models`（带上下文与能力元数据） |
 | 鉴权 | Harbor Key（sha256）· 模型白名单 · 封禁 / 解封 |
 | 额度 | Provider 级 `concurrency` / `rpm` / `tpm` / `tph` / `tpd`，≤0 表示不限；模型管理页可按上游模型设置并发系数 |
+| 上游管理 | 启用/停用开关 · 手动恢复 Provider 与凭证 · 设置面板（连接/凭证/请求头/限流） · 拖动优先级 |
+| 模型测试 | 模型页一键向上游发真实请求 · 可选凭证/思考等级/流式 · 失败不冷却生产凭证 |
 | 排队 | 内存 FIFO · 事件驱动调度 · 挂起原请求 · `X-Queue-Position` · 超时/队满 → 429 |
 | 容错 | 多凭证 / 多 Provider failover · 冷却 · `Retry-After`（整数秒 + HTTP 日期）· 重试总预算 |
 | 流式 | SSE · 空闲心跳保活 · `X-Accel-Buffering: no` · 客户端断开即释放 |
@@ -122,7 +124,7 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 
 ## 管理台
 
-管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，拖动行即可调整优先级；网络页支持 HTTP / SOCKS5 节点与 Clash 订阅导入；日志页展示进程内最近 2000 条系统日志。
+管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，每行有启用开关、状态、凭证数与「设置」面板；拖动行即可调整优先级，未可用时可点「恢复」重新启用并清空全部凭证冷却。模型页每行可打开「测试模型」，向上游发一次真实请求并查看思考/正文/用量。网络页支持 HTTP / SOCKS5 节点与 Clash 订阅导入；日志页展示进程内最近 2000 条系统日志。
 
 设置页的热改项立即生效，写进 `settings` 表的 `runtime` 键，重启后由 `ApplyStoredSettings` 重放（存储优先于 yaml）：
 

@@ -37,6 +37,7 @@ providers:
   - name: openai
     type: openai-compatible
     base_url: https://api.openai.com/v1
+    enabled: true        # 可选；false = 不参与路由，管理台可热改
     credentials:
       - ${OPENAI_KEY_1}
       - ${OPENAI_KEY_2}

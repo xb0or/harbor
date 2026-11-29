@@ -80,6 +80,7 @@ func RestoreStartup(store *db.DB, keyStore *key.Store, mgr *provider.Manager, ti
 				row.Concurrency, row.RPM, row.TPM, row.TPH, row.TPD)
 			applyProviderSpecs(p, row)
 			p.UpdateHeaders(row.Headers, row.PassHeaders)
+			p.SetEnabled(!row.Disabled)
 			mgr.AddProvider(p)
 			continue
 		}
@@ -91,6 +92,7 @@ func RestoreStartup(store *db.DB, keyStore *key.Store, mgr *provider.Manager, ti
 		p.UpdateTimeoutCooldown(pt, pc)
 		p.UpdateLimits(row.Concurrency, row.RPM, row.TPM, row.TPH, row.TPD)
 		p.UpdateHeaders(row.Headers, row.PassHeaders)
+		p.SetEnabled(!row.Disabled)
 	}
 
 	persistedCredentials, err := store.ListCredentials()
@@ -311,6 +313,7 @@ func SeedEmptyFromConfig(store *db.DB, cfg *config.Config, keyStore *key.Store, 
 				pc.Concurrency, pc.RPM, pc.TPM, pc.TPH, pc.TPD,
 			)
 			p.UpdateHeaders(pc.Headers, pc.PassHeaders)
+			p.SetEnabled(pc.IsEnabled())
 			mgr.AddProvider(p)
 			if err := persistSeedProvider(store, p, encKey, log); err != nil {
 				log.Warn("seed provider failed", "name", pc.Name, "err", err.Error())
@@ -369,6 +372,7 @@ func persistSeedProvider(store *db.DB, p *provider.Provider, encKey []byte, log 
 		Concurrency: view.Concurrency, RPM: view.RPM,
 		TPM: view.TPM, TPH: view.TPH, TPD: view.TPD,
 		Headers: view.Headers, PassHeaders: view.PassHeaders,
+		Disabled:  view.Disabled,
 		CreatedAt: time.Now(),
 	}); err != nil {
 		return err
@@ -454,6 +458,7 @@ func LoadYAMLRuntime(cfg *config.Config, keyStore *key.Store, log *slog.Logger) 
 			pc.Concurrency, pc.RPM, pc.TPM, pc.TPH, pc.TPD,
 		)
 		p.UpdateHeaders(pc.Headers, pc.PassHeaders)
+		p.SetEnabled(pc.IsEnabled())
 		providers = append(providers, p)
 		log.Info("provider loaded",
 			"name", pc.Name, "type", pc.Type, "base_url", pc.BaseURL, "credentials", len(pc.Credentials))
