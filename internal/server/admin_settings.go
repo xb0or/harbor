@@ -25,6 +25,8 @@ const (
 type storedRuntime struct {
 	QueueMaxWaitMS      *int64           `json:"queue_max_wait_ms,omitempty"`
 	QueueMaxDepth       *int             `json:"queue_max_depth,omitempty"`
+	AutoQueueCapacity   *bool            `json:"auto_queue_capacity,omitempty"`
+	QueuePerConcurrency *int             `json:"queue_per_concurrency,omitempty"`
 	Early429MS          *int64           `json:"early_429_ms,omitempty"`
 	ExposeQueuePosition *bool            `json:"expose_queue_position,omitempty"`
 	RequestTimeoutMS    *int64           `json:"request_timeout_ms,omitempty"`
@@ -117,7 +119,9 @@ func (s *Server) buildSettingFields() []settingField {
 	cfg := s.cfg
 	fields := []settingField{
 		{Group: "queue", Key: "queue_max_wait_ms", Label: "排队最长等待", Kind: "seconds", Value: cfg.Queue.MaxWaitDuration().Milliseconds(), Editable: true, Source: cfgSource(), Note: "超过该时长仍未调度则返回 429。"},
-		{Group: "queue", Key: "queue_max_depth", Label: "队列容量", Kind: "int", Value: cfg.Queue.MaxDepth, Editable: true, Source: cfgSource(), Note: "排队请求上限，满则直接 429。"},
+		{Group: "queue", Key: "queue_max_depth", Label: "队列容量", Kind: "int", Value: cfg.Queue.MaxDepth, Editable: true, Source: cfgSource(), Note: "排队请求上限，满则直接 429；自动容量开启时忽略。"},
+		{Group: "queue", Key: "auto_queue_capacity", Label: "按并发自动队列容量", Kind: "bool", Value: cfg.Queue.AutoCapacityEnabled(), Editable: true, Source: cfgSource(), Note: "开启后容量 = 可用上游并发之和 × 每并发队列数。"},
+		{Group: "queue", Key: "queue_per_concurrency", Label: "每并发队列数", Kind: "int", Value: cfg.Queue.PerConcurrencyValue(), Editable: true, Source: cfgSource(), Note: "默认 2；自动容量关闭时无效。"},
 		{Group: "queue", Key: "expose_queue_position", Label: "返回排队位置", Kind: "bool", Value: cfg.Queue.ExposeQueuePosition, Editable: true, Source: cfgSource(), Note: "响应头 X-Queue-Position。"},
 		{Group: "queue", Key: "early_429_ms", Label: "排队早退阈值", Kind: "seconds", Value: cfg.Queue.Early429AfterDuration().Milliseconds(), Editable: true, Source: cfgSource(), Note: "排队超过该时长仍未调度直接返回 429；0 = 关闭。"},
 		{Group: "limits", Key: "request_timeout_ms", Label: "请求总超时", Kind: "seconds", Value: cfg.Limits.RequestTimeoutDuration().Milliseconds(), Editable: true, Source: cfgSource(), Note: "覆盖读体、排队与执行。"},
@@ -140,7 +144,7 @@ func (s *Server) buildSettingFields() []settingField {
 		settingField{Group: "readonly", Key: "max_body_size", Label: "请求体上限", Kind: "read", Value: orDefault(cfg.Server.MaxBodySize, "20mb"), Source: "yaml"},
 		settingField{Group: "readonly", Key: "read_timeout", Label: "读超时", Kind: "read", Value: orDefault(cfg.Server.ReadTimeout, "30s"), Source: "yaml"},
 		settingField{Group: "readonly", Key: "idle_timeout", Label: "空闲连接超时", Kind: "read", Value: orDefault(cfg.Server.IdleTimeout, "120s"), Source: "yaml"},
-		settingField{Group: "readonly", Key: "max_body_in_flight", Label: "在途请求体预算", Kind: "read", Value: orDefault(cfg.Server.MaxBodyBytesInFlight, "256mb"), Source: "yaml"},
+		settingField{Group: "readonly", Key: "max_body_bytes_in_flight", Label: "在途请求体预算", Kind: "read", Value: orDefault(cfg.Server.MaxBodyBytesInFlight, "256mb"), Source: "yaml"},
 		settingField{Group: "readonly", Key: "db_path", Label: "SQLite 路径", Kind: "read", Value: orDefault(cfg.Storage.DBPath, "（纯内存）"), Source: "yaml"},
 		settingField{Group: "readonly", Key: "key_path", Label: "主密钥路径", Kind: "read", Value: orDefault(cfg.Storage.KeyPath, "harbor.key"), Source: "yaml"},
 		settingField{Group: "readonly", Key: "log_level", Label: "日志级别", Kind: "read", Value: orDefault(cfg.Log.Level, "info"), Source: "yaml"},
@@ -151,6 +155,11 @@ func (s *Server) buildSettingFields() []settingField {
 		adminState = "已配置（不显示）"
 	}
 	s.cfgMu.RUnlock()
+	fields = append(fields, settingField{
+		Group: "queue", Key: "queue_effective_depth", Label: "当前生效队列容量",
+		Kind: "read", Value: s.autoQueueDepth(), Source: cfgSource(),
+		Note: "自动容量开启时 = 可用上游并发 × 每并发队列数；关闭时等于手动容量。",
+	})
 	return append(fields, settingField{Group: "readonly", Key: "admin_token", Label: "管理 token", Kind: "read", Value: adminState, Source: "yaml"})
 }
 
@@ -196,6 +205,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 type settingsUpdate struct {
 	QueueMaxWaitMS      *int64  `json:"queue_max_wait_ms"`
 	QueueMaxDepth       *int    `json:"queue_max_depth"`
+	AutoQueueCapacity   *bool   `json:"auto_queue_capacity"`
+	QueuePerConcurrency *int    `json:"queue_per_concurrency"`
 	Early429MS          *int64  `json:"early_429_ms"`
 	ExposeQueuePosition *bool   `json:"expose_queue_position"`
 	RequestTimeoutMS    *int64  `json:"request_timeout_ms"`
@@ -236,6 +247,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.QueueMaxDepth != nil {
 		s.cfg.Queue.MaxDepth = *req.QueueMaxDepth
+	}
+	if req.AutoQueueCapacity != nil {
+		v := *req.AutoQueueCapacity
+		s.cfg.Queue.AutoCapacity = &v
+	}
+	if req.QueuePerConcurrency != nil {
+		s.cfg.Queue.PerConcurrency = *req.QueuePerConcurrency
 	}
 	if req.ExposeQueuePosition != nil {
 		s.cfg.Queue.ExposeQueuePosition = *req.ExposeQueuePosition
@@ -279,7 +297,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.Unlock()
 
 	// 热应用：调度器、执行器、请求链路、心跳。
-	s.sched.SetLimits(s.cfg.Queue.MaxDepth, s.cfg.Queue.MaxWaitDuration())
+	s.refreshQueueLimits()
 	s.sched.SetEarlyWait(s.cfg.Queue.Early429AfterDuration())
 	s.exec.SetPolicy(s.cfg.Limits.MaxProviderAttempts, s.cfg.Limits.BackoffBaseDuration())
 	s.setRuntimeLimits(s.cfg.Limits.RequestTimeoutDuration(), s.cfg.Queue.ExposeQueuePosition)
@@ -317,6 +335,12 @@ func (s *Server) mergeStoredRuntime(req settingsUpdate) storedRuntime {
 	}
 	if req.QueueMaxDepth != nil {
 		stored.QueueMaxDepth = req.QueueMaxDepth
+	}
+	if req.AutoQueueCapacity != nil {
+		stored.AutoQueueCapacity = req.AutoQueueCapacity
+	}
+	if req.QueuePerConcurrency != nil {
+		stored.QueuePerConcurrency = req.QueuePerConcurrency
 	}
 	if req.Early429MS != nil {
 		stored.Early429MS = req.Early429MS
@@ -381,6 +405,9 @@ func validateSettingsUpdate(req *settingsUpdate) error {
 	}
 	if req.QueueMaxDepth != nil && (*req.QueueMaxDepth < 1 || *req.QueueMaxDepth > 10000) {
 		return errors.New("queue_max_depth 需在 1–10000 之间")
+	}
+	if req.QueuePerConcurrency != nil && (*req.QueuePerConcurrency < 1 || *req.QueuePerConcurrency > 100) {
+		return errors.New("queue_per_concurrency 需在 1–100 之间")
 	}
 	if req.MaxProviderAttempts != nil && (*req.MaxProviderAttempts < 1 || *req.MaxProviderAttempts > 100) {
 		return errors.New("max_provider_attempts 需在 1–100 之间")
@@ -476,6 +503,13 @@ func ApplyStoredSettings(store *db.DB, cfg *config.Config, log *slog.Logger) {
 			if st.QueueMaxDepth != nil {
 				cfg.Queue.MaxDepth = *st.QueueMaxDepth
 			}
+			if st.AutoQueueCapacity != nil {
+				v := *st.AutoQueueCapacity
+				cfg.Queue.AutoCapacity = &v
+			}
+			if st.QueuePerConcurrency != nil {
+				cfg.Queue.PerConcurrency = *st.QueuePerConcurrency
+			}
 			if st.Early429MS != nil {
 				if *st.Early429MS == 0 {
 					cfg.Queue.Early429After = ""
@@ -527,6 +561,8 @@ func ApplyStoredSettings(store *db.DB, cfg *config.Config, log *slog.Logger) {
 		log.Info("stored settings applied",
 			"queue_max_wait", cfg.Queue.MaxWaitDuration().String(),
 			"queue_max_depth", cfg.Queue.MaxDepth,
+			"auto_queue_capacity", cfg.Queue.AutoCapacityEnabled(),
+			"queue_per_concurrency", cfg.Queue.PerConcurrencyValue(),
 			"request_timeout", cfg.Limits.RequestTimeoutDuration().String(),
 			"keepalive_enabled", cfg.Keepalive.IsEnabled(),
 			"keepalive_interval", cfg.Keepalive.IntervalDuration().String())

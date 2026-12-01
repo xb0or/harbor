@@ -160,7 +160,51 @@ func New(cfg *config.Config, keys *key.Store, mgr *provider.Manager, exec *execu
 	s.streamTTFBNs.Store(int64(cfg.Limits.StreamTTFBTimeoutDuration()))
 	s.streamIdleNs.Store(int64(cfg.Limits.StreamIdleTimeoutDuration()))
 	s.exposeQueuePos.Store(cfg.Queue.ExposeQueuePosition)
+	s.refreshQueueLimits()
 	return s
+}
+
+// autoQueueDepth 按当前可用 Provider 并发计算队列容量；关闭自动或没有有限并发时回退手动值。
+func (s *Server) autoQueueDepth() int {
+	s.cfgMu.RLock()
+	auto := s.cfg.Queue.AutoCapacityEnabled()
+	manual := s.cfg.Queue.MaxDepth
+	per := s.cfg.Queue.PerConcurrencyValue()
+	s.cfgMu.RUnlock()
+	if !auto {
+		return manual
+	}
+	total := 0
+	for _, p := range s.mgr.Providers() {
+		if !p.Enabled() {
+			continue
+		}
+		if n := p.Snapshot().Concurrency; n > 0 {
+			total += n
+		}
+	}
+	if total == 0 {
+		return manual
+	}
+	depth := total * per
+	if depth < 1 {
+		depth = 1
+	}
+	if depth > 10000 {
+		depth = 10000
+	}
+	return depth
+}
+
+// refreshQueueLimits 重新应用队列容量与最长等待（Provider 并发/开关变化后调用）。
+func (s *Server) refreshQueueLimits() {
+	if s.sched == nil {
+		return
+	}
+	s.cfgMu.RLock()
+	wait := s.cfg.Queue.MaxWaitDuration()
+	s.cfgMu.RUnlock()
+	s.sched.SetLimits(s.autoQueueDepth(), wait)
 }
 
 // AdminPath 返回当前管理台入口路径。

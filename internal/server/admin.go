@@ -38,6 +38,7 @@ func (s *Server) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/keys", withAuth(s.handleCreateKey))
 	mux.HandleFunc("DELETE /api/keys/{id}", withAuth(s.handleDeleteKey))
 	mux.HandleFunc("PUT /api/keys/{id}", withAuth(s.handleUpdateKey))
+	mux.HandleFunc("GET /api/keys/{id}/secret", withAuth(s.handleKeySecret))
 	mux.HandleFunc("POST /api/keys/{id}/ban", withAuth(s.handleBanKey))
 	mux.HandleFunc("POST /api/keys/{id}/unban", withAuth(s.handleUnbanKey))
 	mux.HandleFunc("GET /api/providers", withAuth(s.handleListProviders))
@@ -176,6 +177,7 @@ func (s *Server) persistKeySecret(k *key.Key, secret string) error {
 	}
 	rec := &db.Key{
 		ID:              k.ID,
+		Name:            k.Name,
 		Prefix:          k.Prefix,
 		KeyHash:         k.Hash,
 		SecretEncrypted: secretEncrypted,

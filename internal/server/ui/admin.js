@@ -712,35 +712,64 @@
     renderKeys();
   }
 
+  function keyExpiryText(k) {
+    if (!k.expires_at) return "永不过期";
+    var d = new Date(k.expires_at);
+    if (isNaN(d.getTime())) return k.expires_at;
+    var pad = function (n) { return String(n).padStart(2, "0"); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  function keyDateTimeValue(raw) {
+    if (!raw) return "";
+    var d = new Date(raw);
+    if (isNaN(d.getTime())) return "";
+    var pad = function (n) { return String(n).padStart(2, "0"); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
   function renderKeys() {
     var rows = state.keys.map(function (k) {
       var models = (k.allowed_models || []).length
         ? (k.allowed_models || []).map(function (m) { return '<span class="chip">' + esc(m) + '</span>'; }).join("")
         : '<span class="chip soft">全部模型</span>';
       var banned = k.status === "banned";
-      return '<div class="key-row"><div class="grow"><div class="id">' + esc(k.id) + '</div>' +
-        '<div class="meta">' + statusBadge(k.status || "active") + models + '<span class="hint">创建于 ' + fmtTime(k.created_at) + '</span></div></div>' +
-        '<button type="button" class="btn ghost sm" data-act="key.edit" data-id="' + esc(k.id) + '">模型权限</button>' +
+      var name = k.name || "未命名 Key";
+      return '<div class="key-row">' +
+        '<div class="key-main"><div class="key-title"><strong>' + esc(name) + '</strong>' + statusBadge(k.status || "active") + '</div>' +
+        '<div class="key-id mono" title="' + esc(k.id) + '">' + esc(k.id) + '</div>' +
+        '<div class="key-meta">' + models + '<span class="hint">创建 ' + fmtTime(k.created_at) + '</span><span class="hint">到期 ' + esc(keyExpiryText(k)) + '</span></div></div>' +
+        '<div class="key-actions">' +
+        '<button type="button" class="btn ghost sm" data-act="key.copy" data-id="' + esc(k.id) + '">' + icon("copy") + '复制 Key</button>' +
+        '<button type="button" class="btn ghost sm" data-act="key.edit" data-id="' + esc(k.id) + '">编辑</button>' +
         (banned
           ? '<button type="button" class="btn ghost sm" data-act="key.unban" data-id="' + esc(k.id) + '">解封</button>'
           : '<button type="button" class="btn ghost sm" data-act="key.ban" data-id="' + esc(k.id) + '">封禁</button>') +
-        '<button type="button" class="icon-btn danger" data-act="key.remove" data-id="' + esc(k.id) + '" aria-label="删除密钥">' + icon("trash-2") + '</button></div>';
+        '<button type="button" class="icon-btn danger" data-act="key.remove" data-id="' + esc(k.id) + '" aria-label="删除密钥">' + icon("trash-2") + '</button></div></div>';
     }).join("");
 
     el.pages.keys.innerHTML =
-      pageHead("HARBOR / KEYS", "访问密钥", "客户端用这些 Key 调用网关；secret 只在创建时显示一次。",
+      pageHead("HARBOR / KEYS", "访问密钥", "命名、到期时间与模型权限统一管理；列表里可再次复制完整 Key。",
         '<button type="button" class="btn" data-act="key.create">' + icon("plus") + '创建密钥</button>') +
       '<section class="card"><div class="card-head"><div><h3>密钥列表</h3><p>封禁立即生效；删除会让该 secret 立刻失效。</p></div><span class="badge">' + state.keys.length + ' 个</span></div>' +
       (state.keys.length ? rows : emptyState("key", "还没有密钥", "创建第一个 Key 后，客户端就能用 Bearer 调用 /v1。",
         '<button type="button" class="btn" data-act="key.create">' + icon("plus") + '创建密钥</button>')) + '</section>';
   }
 
+  function keyFormBody(k) {
+    k = k || {};
+    return '<form data-form="key.create">' +
+      '<label class="field"><span>名称</span><input class="ctl" name="name" maxlength="64" placeholder="例如 生产环境 / 笔记本" value="' + esc(k.name || "") + '"></label>' +
+      '<label class="field"><span>允许的模型（可选）</span><input class="ctl" name="models" placeholder="留空 = 全部模型，多个用逗号分隔" value="' + esc((k.allowed_models || []).join(", ")) + '"></label>' +
+      '<label class="field"><span>到期时间（可选）</span><input class="ctl" type="datetime-local" name="expires_at" value="' + esc(keyDateTimeValue(k.expires_at)) + '"><span class="hint">留空 = 永不过期；到期后自动拒绝请求。</span></label>' +
+      (k.id ? '<p class="hint mono">' + esc(k.id) + '</p>' : '<p class="hint">创建后完整 Key 只显示一次，但之后仍可在列表中再次复制。</p>') +
+      '</form>';
+  }
+
   actions["key.create"] = function () {
     openModal({
       title: "创建密钥",
-      body: '<form data-form="key.create">' +
-        '<label class="field"><span>允许的模型（可选）</span><input class="ctl" name="models" placeholder="留空 = 全部模型，多个用逗号分隔"></label>' +
-        '<p class="hint">创建后 secret 只显示这一次，请立刻复制到客户端配置里。</p></form>',
+      body: keyFormBody(null),
       foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" data-act="key.createSubmit">创建</button>'
     });
   };
@@ -755,29 +784,42 @@
     if (btn) btn.click();
   };
 
-  function keyPayloadModels(form) {
+  function keyFormPayload(form) {
     var raw = (form.querySelector('[name="models"]').value || "").trim();
-    return raw ? raw.split(/[,，\s]+/).filter(Boolean) : null;
+    var body = {
+      name: (form.querySelector('[name="name"]').value || "").trim(),
+      expires_at: (form.querySelector('[name="expires_at"]').value || "").trim()
+    };
+    if (raw) body.allowed_models = raw.split(/[,，\s]+/).filter(Boolean);
+    else body.allowed_models = [];
+    return body;
   }
 
   actions["key.createSubmit"] = function (btn) {
     var form = $('[data-form="key.create"]');
     busy(btn, async function () {
-      var models = keyPayloadModels(form);
-      var body = models ? { allowed_models: models } : {};
-      var data = await api("/api/keys", { method: "POST", body: JSON.stringify(body) });
+      var data = await api("/api/keys", { method: "POST", body: JSON.stringify(keyFormPayload(form)) });
       openModal({
         title: "密钥已创建",
-        body: '<p class="modal-intro">这是唯一一次显示 secret，关闭后无法再取回。</p>' +
-          '<div class="secret-box"><code>' + esc(data.secret) + '</code></div>' +
+        body: '<p class="modal-intro">完整 Key 已生成。以后可在列表中点「复制 Key」再次复制。</p>' +
+          '<div class="secret-box"><code>' + esc(data.secret) + '</code><button type="button" class="btn ghost sm" data-act="key.copySecret" data-secret="' + esc(data.secret) + '">' + icon("copy") + '复制</button></div>' +
           '<p class="hint">用法：<span class="mono">Authorization: Bearer &lt;secret&gt;</span></p>',
-        foot: '<button type="button" class="btn" data-act="modal.close">我已保存</button>',
-        onMount: function () {
-          var box = $(".secret-box code", el.modalBody);
-          if (box) box.onclick = function () { try { navigator.clipboard.writeText(box.textContent); toast("已复制"); } catch (e) { /* 忽略 */ } };
-        }
+        foot: '<button type="button" class="btn" data-act="modal.close">我已保存</button>'
       });
       await loadKeys();
+    });
+  };
+
+  actions["key.copySecret"] = function (btn) {
+    copyText(btn.getAttribute("data-secret")).then(function () { toast("已复制 Key"); }).catch(function (e) { toast(e.message, true); });
+  };
+
+  actions["key.copy"] = function (btn) {
+    var id = btn.getAttribute("data-id");
+    busy(btn, async function () {
+      var data = await api("/api/keys/" + encodeURIComponent(id) + "/secret");
+      await copyText(data.secret);
+      toast("已复制 Key");
     });
   };
 
@@ -785,20 +827,16 @@
     var id = btn.getAttribute("data-id");
     var key = state.keys.filter(function (k) { return k.id === id; })[0] || {};
     openModal({
-      title: "模型权限",
-      body: '<p class="modal-intro mono">' + esc(id) + '</p>' +
-        '<label class="field"><span>允许的模型（留空 = 全部）</span><input class="ctl" id="key-models" value="' + esc((key.allowed_models || []).join(", ")) + '"></label>' +
-        '<p class="hint">保存后会立即影响该 Key 能调用的模型列表。</p>',
+      title: "编辑密钥",
+      body: keyFormBody(key),
       foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" id="key-save">保存</button>',
       onMount: function () {
         $("#key-save").onclick = function () {
           var btn2 = this;
           busy(btn2, async function () {
-            var raw = $("#key-models").value.trim();
-            var models = raw ? raw.split(/[,，\s]+/).filter(Boolean) : [];
-            await api("/api/keys/" + encodeURIComponent(id), { method: "PUT", body: JSON.stringify({ allowed_models: models }) });
+            await api("/api/keys/" + encodeURIComponent(id), { method: "PUT", body: JSON.stringify(keyFormPayload($('[data-form="key.create"]'))) });
             closeModal();
-            toast("模型权限已更新");
+            toast("密钥信息已更新");
             await loadKeys();
           });
         };

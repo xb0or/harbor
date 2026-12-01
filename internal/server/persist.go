@@ -42,7 +42,7 @@ func RestoreStartup(store *db.DB, keyStore *key.Store, mgr *provider.Manager, ti
 	for _, row := range persistedKeys {
 		if row.SecretEncrypted == "" {
 			// 仅哈希、内存里已有（测试/旧路径）时覆盖元数据；否则是 yaml 灌库的幽灵 Key，丢掉。
-			if keyStore.RestoreMetadata(row.KeyHash, row.ID, row.Prefix, restoreKeyStatus(row.Status), row.AllowedModels, row.CreatedAt, row.ExpiresAt) {
+			if keyStore.RestoreMetadata(row.KeyHash, row.ID, row.Prefix, row.Name, restoreKeyStatus(row.Status), row.AllowedModels, row.CreatedAt, row.ExpiresAt) {
 				continue
 			}
 			if err := store.DeleteKey(row.ID); err != nil {
@@ -62,6 +62,7 @@ func RestoreStartup(store *db.DB, keyStore *key.Store, mgr *provider.Manager, ti
 			continue
 		}
 		keyStore.Restore(secret, row.ID, row.Prefix, restoreKeyStatus(row.Status), row.AllowedModels, row.CreatedAt, row.ExpiresAt)
+		keyStore.SetMetadata(row.ID, row.Name, row.ExpiresAt)
 	}
 
 	persistedProviders, err := store.ListProviders()

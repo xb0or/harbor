@@ -132,6 +132,7 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mgr.AddProvider(p)
 	s.persistProvider(p)
+	s.refreshQueueLimits()
 	for _, c := range p.Credentials() {
 		s.persistSingleCredential(p.Name, c)
 	}
@@ -212,6 +213,7 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	p.UpdateLimits(lim.Concurrency, lim.RPM, lim.TPM, lim.TPH, lim.TPD)
 	s.persistProvider(p)
+	s.refreshQueueLimits()
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "updated": true})
 }
 
@@ -222,6 +224,7 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "provider not found"})
 		return
 	}
+	s.refreshQueueLimits()
 	if s.store != nil {
 		if err := s.store.DeleteProvider(name); err != nil {
 			s.log.Warn("persist provider delete failed", "name", name, "err", err.Error())
@@ -314,6 +317,7 @@ func (s *Server) handleSetProviderEnabled(w http.ResponseWriter, r *http.Request
 	}
 	p.SetEnabled(*req.Enabled)
 	s.persistProvider(p)
+	s.refreshQueueLimits()
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "enabled": p.Enabled()})
 }
 
@@ -329,6 +333,7 @@ func (s *Server) handleRestoreProvider(w http.ResponseWriter, r *http.Request) {
 	p.SetEnabled(true)
 	restored := p.RestoreAllCredentials()
 	s.persistProvider(p)
+	s.refreshQueueLimits()
 	for _, c := range p.Credentials() {
 		s.persistSingleCredential(p.Name, c)
 	}

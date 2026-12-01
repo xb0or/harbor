@@ -18,6 +18,8 @@ server:
 queue:
   max_wait: 120s
   max_depth: 200
+  auto_capacity: true    # 队列容量 = 可用上游并发 × per_concurrency
+  per_concurrency: 2     # 1 个并发对应 2 个排队位
   keepalive: 15s        # 旧字段：仅当 keepalive.enabled=true 且未配置 keepalive.interval 时生效
   expose_queue_position: true
   # 排队超过 30 秒仍未调度就提前返回 429（避免客户端干等到自己的超时）。

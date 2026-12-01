@@ -70,6 +70,7 @@ func (d *DB) Migrate() error {
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS api_keys (
 			id            TEXT PRIMARY KEY,
+			name          TEXT NOT NULL DEFAULT '',
 			prefix        TEXT NOT NULL,
 			key_hash      TEXT NOT NULL UNIQUE,
 			secret_encrypted TEXT NOT NULL DEFAULT '',
@@ -166,6 +167,9 @@ func (d *DB) Migrate() error {
 	// 旧版 api_keys 没有 secret_encrypted：新增加密密文列，用于恢复管理台创建的 Key。
 	if err := d.migrateApiKeysSecret(); err != nil {
 		return fmt.Errorf("migrate api_keys secret: %w", err)
+	}
+	if err := d.migrateApiKeysName(); err != nil {
+		return fmt.Errorf("migrate api_keys name: %w", err)
 	}
 	// Provider 排序、上游请求头与透传开关。
 	if err := d.migrateProvidersMeta(); err != nil {
@@ -959,6 +963,7 @@ func scanRequest(r rowScanner) (*Request, error) {
 // Key 是 api_keys 表的镜像（不含明文，不含额度配置）。
 type Key struct {
 	ID              string
+	Name            string
 	Prefix          string
 	KeyHash         string
 	SecretEncrypted string // AES-GCM 密文；仅用于重启恢复管理台创建的 Key
@@ -975,14 +980,15 @@ func (d *DB) UpsertKey(k *Key) error {
 		return fmt.Errorf("marshal models: %w", err)
 	}
 	_, err = d.sql.Exec(`
-		INSERT INTO api_keys (id, prefix, key_hash, secret_encrypted, status, allowed_models, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO api_keys (id, name, prefix, key_hash, secret_encrypted, status, allowed_models, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			name=excluded.name,
 			prefix=excluded.prefix, key_hash=excluded.key_hash,
 			secret_encrypted=CASE WHEN excluded.secret_encrypted <> '' THEN excluded.secret_encrypted ELSE api_keys.secret_encrypted END,
 			status=excluded.status, allowed_models=excluded.allowed_models,
 			expires_at=excluded.expires_at`,
-		k.ID, k.Prefix, k.KeyHash, k.SecretEncrypted, k.Status, string(models), k.CreatedAt, nullTime(k.ExpiresAt),
+		k.ID, k.Name, k.Prefix, k.KeyHash, k.SecretEncrypted, k.Status, string(models), k.CreatedAt, nullTime(k.ExpiresAt),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert key: %w", err)
@@ -993,7 +999,7 @@ func (d *DB) UpsertKey(k *Key) error {
 // ListKeys 列出全部 Key。
 func (d *DB) ListKeys() ([]*Key, error) {
 	rows, err := d.sql.Query(`
-		SELECT id, prefix, key_hash, secret_encrypted, status, allowed_models, created_at, expires_at
+		SELECT id, name, prefix, key_hash, secret_encrypted, status, allowed_models, created_at, expires_at
 		FROM api_keys ORDER BY created_at`)
 	if err != nil {
 		return nil, fmt.Errorf("list keys: %w", err)
@@ -1006,7 +1012,7 @@ func (d *DB) ListKeys() ([]*Key, error) {
 			models    string
 			expiresAt sql.NullTime
 		)
-		if err := rows.Scan(&k.ID, &k.Prefix, &k.KeyHash, &k.SecretEncrypted, &k.Status,
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.KeyHash, &k.SecretEncrypted, &k.Status,
 			&models, &k.CreatedAt, &expiresAt); err != nil {
 			return nil, err
 		}
@@ -1111,6 +1117,19 @@ func (d *DB) ListCredentials() ([]*Credential, error) {
 }
 
 // --- providers ---
+
+// migrateApiKeysName 为旧版 api_keys 增加备注名列。
+func (d *DB) migrateApiKeysName() error {
+	columns, err := tableColumns(d.sql, "api_keys")
+	if err != nil {
+		return err
+	}
+	if columns["name"] {
+		return nil
+	}
+	_, err = d.sql.Exec(`ALTER TABLE api_keys ADD COLUMN name TEXT NOT NULL DEFAULT ''`)
+	return err
+}
 
 // migrateProvidersMeta 补齐 Provider 排序、上游请求头与透传开关。
 func (d *DB) migrateProvidersMeta() error {

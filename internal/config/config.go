@@ -106,11 +106,31 @@ type ServerConfig struct {
 type QueueConfig struct {
 	MaxWait  string `yaml:"max_wait"`
 	MaxDepth int    `yaml:"max_depth"`
+	// AutoCapacity 开启后队列容量 = 可用 Provider 并发之和 × PerConcurrency；
+	// 手动 MaxDepth 仅在关闭时生效。省略 = 开启。
+	AutoCapacity   *bool `yaml:"auto_capacity"`
+	PerConcurrency int   `yaml:"per_concurrency"`
 	// Early429After 排队超过该时长仍未调度就提前返回 429（空/0 = 关闭）。
 	Early429After string `yaml:"early_429_after"`
 	Keepalive     string `yaml:"keepalive"`
 	// ExposeQueuePosition 是否在响应头暴露 X-Queue-Position
 	ExposeQueuePosition bool `yaml:"expose_queue_position"`
+}
+
+// AutoCapacityEnabled 返回是否启用按并发自动队列容量（默认开启）。
+func (q QueueConfig) AutoCapacityEnabled() bool {
+	return q.AutoCapacity == nil || *q.AutoCapacity
+}
+
+// PerConcurrencyValue 返回每 1 个并发对应的队列容量，默认 2。
+func (q QueueConfig) PerConcurrencyValue() int {
+	if q.PerConcurrency <= 0 {
+		return 2
+	}
+	if q.PerConcurrency > 100 {
+		return 100
+	}
+	return q.PerConcurrency
 }
 
 // ProviderConfig 描述一个上游。

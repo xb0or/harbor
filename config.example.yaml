@@ -10,7 +10,9 @@ server:
 
 queue:
   max_wait: 120s        # 排队最长等待，超过返回 429
-  max_depth: 200        # 队列容量
+  max_depth: 200        # 手动队列容量；自动容量关闭时生效
+  auto_capacity: true   # 按可用上游并发自动计算队列容量
+  per_concurrency: 2    # 1 个并发对应 2 个排队位
   keepalive: 15s        # 旧字段：仅当 keepalive.enabled=true 且未配置 keepalive.interval 时生效
   expose_queue_position: true
 
