@@ -64,6 +64,12 @@ func main() {
 			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
 			os.Exit(1)
 		}
+		// 系统日志落库：SetSink 会把启动阶段已缓存的日志一并回放。
+		logbuf.Default.SetSink(func(e logbuf.Entry) {
+			_ = store.AppendLog(db.LogEntry{
+				Time: e.Time, Level: e.Level, Message: e.Message, Attrs: e.Attrs,
+			})
+		})
 		// 管理台改过的运行时设置（如心跳保活）优先于 yaml。
 		server.ApplyStoredSettings(store, cfg, logger)
 		encKey, err := db.LoadOrCreateKey(cfg.Storage.KeyPath)

@@ -35,6 +35,21 @@ func (s *Server) handleSetRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, s.newRequestID(), invalidRequestErr("model and mappings required"))
 		return
 	}
+	for _, mapping := range req.Mappings {
+		p, ok := s.mgr.Get(mapping.Provider)
+		if !ok {
+			s.writeError(w, s.newRequestID(), invalidRequestErr("mappings reference unknown provider"))
+			return
+		}
+		upstream := mapping.UpstreamModel
+		if upstream == "" {
+			upstream = req.Model
+		}
+		if spec, declared := p.ModelSpec(upstream); !declared || !spec.IsEnabled() {
+			s.writeError(w, s.newRequestID(), invalidRequestErr("模型 "+upstream+" 未在 "+mapping.Provider+" 的模型管理中启用"))
+			return
+		}
+	}
 	if !s.mgr.SetRoute(req.Model, req.Mappings) {
 		s.writeError(w, s.newRequestID(), invalidRequestErr("mappings reference unknown provider"))
 		return

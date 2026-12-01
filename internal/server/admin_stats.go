@@ -3,11 +3,28 @@ package server
 import (
 	"net/http"
 	"time"
+
+	"harbor/internal/stats"
 )
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	sq := s.sched.Stats()
 	st := s.stats.Snapshot()
+	if s.store != nil {
+		if agg, err := s.store.TodayStats(time.Now()); err == nil {
+			st = stats.Snapshot{
+				StartTime: st.StartTime, Requests: agg.Requests,
+				Success: agg.Success, Failed: agg.Failed, Queued: agg.Queued,
+				TokensIn: agg.TokensIn, TokensOut: agg.TokensOut,
+				TokensCached: agg.TokensCached,
+				TokensTotal:  agg.TokensIn + agg.TokensOut + agg.TokensCached,
+				P50WaitMs:    agg.P50WaitMs, P95WaitMs: agg.P95WaitMs,
+				MaxWaitMs: agg.MaxWaitMs,
+			}
+		} else {
+			s.log.Warn("today stats query failed", "err", err.Error())
+		}
+	}
 	resp := map[string]any{
 		"now": time.Now(),
 		"queue": map[string]any{

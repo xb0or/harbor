@@ -72,6 +72,26 @@ func TestDisabledMappedTargetStopsRouting(t *testing.T) {
 	}
 }
 
+func TestUndeclaredMappedTargetIsHidden(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	p := New("p", "openai-compatible", "https://api.example.com/v1", []string{"declared"}, nil, 0, 0, 0, 0, 0, 0, 0)
+	mgr.AddProvider(p)
+	if !mgr.SetRoute("ghost", []ModelRoute{{Provider: "p", UpstreamModel: "ghost:dev"}}) {
+		t.Fatal("SetRoute failed")
+	}
+	for _, model := range mgr.PublicModels() {
+		if model == "ghost" {
+			t.Fatalf("undeclared route exposed: %v", mgr.PublicModels())
+		}
+	}
+	if len(mgr.ModelProviders("ghost")) != 0 {
+		t.Fatal("undeclared route must not be routable")
+	}
+	if _, ok := mgr.UpstreamModelFor("ghost", "p"); ok {
+		t.Fatal("undeclared route must not resolve upstream")
+	}
+}
+
 // UpdateModels 保留已有模型的元数据（禁用仍禁用，上下文/并发系数不丢）。
 func TestUpdateModelsKeepsSpecMetadata(t *testing.T) {
 	p := New("p", "openai-compatible", "https://api.example.com/v1", []string{"a"}, nil, 0, 0, 0, 0, 0, 0, 0)

@@ -1,7 +1,10 @@
 package server
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"harbor/internal/provider"
 )
@@ -42,5 +45,23 @@ func TestProviderModelViewsStates(t *testing.T) {
 		if state == "hidden" {
 			t.Fatalf("model %s must not be hidden", id)
 		}
+	}
+}
+
+func TestSetRouteRejectsUndeclaredUpstream(t *testing.T) {
+	up := newMockUpstream(10 * time.Millisecond)
+	ups := httptest.NewServer(up.Handler())
+	defer ups.Close()
+	srv, _, _ := buildTestServerWithServer(t, testConfig(), ups)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	status, raw := adminCall(t, http.MethodPost, ts.URL+"/api/routes", `{"model":"ghost","mappings":[{"provider":"mock","upstream_model":"ghost:dev"}]}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("undeclared route status=%d body=%s", status, raw)
+	}
+	status, raw = adminCall(t, http.MethodPost, ts.URL+"/api/routes", `{"model":"mock-1","mappings":[{"provider":"mock","upstream_model":"mock-1"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("declared route status=%d body=%s", status, raw)
 	}
 }

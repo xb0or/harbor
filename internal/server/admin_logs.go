@@ -30,8 +30,16 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 			since = t
 		}
 	}
+	var logs any = logbuf.Default.List(level, since, limit)
+	if s.store != nil {
+		if persisted, err := s.store.ListLogs(level, since, limit); err == nil && len(persisted) > 0 {
+			logs = persisted
+		} else if err != nil {
+			s.log.Warn("list persisted logs failed", "err", err.Error())
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"logs":  logbuf.Default.List(level, since, limit),
+		"logs":  logs,
 		"level": level,
 		"limit": limit,
 	})

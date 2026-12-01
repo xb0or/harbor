@@ -944,6 +944,20 @@ func (m *Manager) RemoveRoute(model string) bool {
 	return true
 }
 
+// routeUpstream 解析一条显式映射，并要求上游模型已在 Provider 模型声明中启用。
+// 这样旧映射指向已被删除/禁用的上游模型时，不会再出现在 /v1/models 或参与路由。
+func routeUpstream(p *Provider, route ModelRoute, model string) (string, bool) {
+	upstream := route.UpstreamModel
+	if upstream == "" {
+		upstream = model
+	}
+	spec, declared := p.ModelSpec(upstream)
+	if !declared || !spec.IsEnabled() {
+		return "", false
+	}
+	return upstream, true
+}
+
 // UpstreamModelFor 返回统一模型在某 Provider 上的上游模型名。
 // 显式映射优先；没有显式映射时按自动路由处理（上游模型名 = 统一模型名）。
 func (m *Manager) UpstreamModelFor(model, providerName string) (string, bool) {
@@ -951,15 +965,15 @@ func (m *Manager) UpstreamModelFor(model, providerName string) (string, bool) {
 	routes, explicit := m.mappings[model]
 	m.mu.RUnlock()
 	if explicit {
+		p, ok := m.Get(providerName)
+		if !ok || !p.Enabled() {
+			return "", false
+		}
 		for _, r := range routes {
 			if r.Provider != providerName {
 				continue
 			}
-			upstream := r.UpstreamModel
-			if upstream == "" {
-				upstream = model
-			}
-			return upstream, true
+			return routeUpstream(p, r, model)
 		}
 		return "", false
 	}
@@ -997,18 +1011,12 @@ func (m *Manager) ModelProviders(model string) []*Provider {
 		out := make([]*Provider, 0, len(routes))
 		for _, r := range routes {
 			p, ok := m.Get(r.Provider)
-			if !ok {
+			if !ok || !p.Enabled() {
 				continue
 			}
-			if !p.Enabled() {
-				continue
-			}
-			// 显式映射同样尊重「禁用」：声明存在且被禁用时不再参与路由。
-			upstream := r.UpstreamModel
-			if upstream == "" {
-				upstream = model
-			}
-			if spec, declared := p.ModelSpec(upstream); declared && !spec.IsEnabled() {
+			// 显式映射必须指向 Provider 中已声明且启用的上游模型；
+			// 旧映射指向已删除/禁用的上游时不再参与路由。
+			if _, ok := routeUpstream(p, r, model); !ok {
 				continue
 			}
 			out = append(out, p)
@@ -1074,17 +1082,14 @@ func (m *Manager) PublicModels() []string {
 			if p == nil || !p.Enabled() {
 				continue
 			}
-			upstream := r.UpstreamModel
-			if upstream == "" {
-				upstream = model
-			}
-			if spec, declared := p.ModelSpec(upstream); declared && !spec.IsEnabled() {
+			upstream, ok := routeUpstream(p, r, model)
+			if !ok {
 				continue
 			}
 			usable = true
 			// upstream_model 为空表示同名直通，不算“被映射走”。
 			if r.UpstreamModel != "" && r.UpstreamModel != model {
-				upstreamOnly[r.UpstreamModel] = true
+				upstreamOnly[upstream] = true
 			}
 		}
 		if usable {

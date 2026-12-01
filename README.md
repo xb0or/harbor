@@ -116,7 +116,7 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 | 排队 | 内存 FIFO · 事件驱动调度 · 挂起原请求 · `X-Queue-Position` · 超时/队满 → 429 · 按可用并发自动容量（默认 1 并发 : 2 队列） |
 | 容错 | 多凭证 / 多 Provider failover · 冷却 · `Retry-After`（整数秒 + HTTP 日期）· 重试总预算 |
 | 流式 | SSE · 空闲心跳保活 · `X-Accel-Buffering: no` · 客户端断开即释放 |
-| 可观测 | `X-Request-Id` 贯穿 · 请求审计落库 · 实时请求状态 · 系统日志 · 管理台九页 · p50/p95 等待 |
+| 可观测 | `X-Request-Id` 贯穿 · 请求审计落库 · 实时请求状态 · 系统日志 · 管理台九页 · p50/p95 等待；概览统计从请求审计聚合，重启不丢失 |
 | 出站 | 全局 HTTP / SOCKS5 手动代理 · Clash 订阅多协议导入（SS/SSR/VMess/VLESS/Trojan/Hysteria/Hysteria2/TUIC/Snell 等） · Provider / 凭证两级代理覆盖 · 直连/代理切换 |
 | 上游请求头 | 按 Provider 自定义请求头 · 可选透传客户端请求头（过滤鉴权/Cookie/连接级头） |
 | 持久化 | SQLite 可选 · 凭证 AES-256-GCM · 运行设置热改落库 |
@@ -126,11 +126,11 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 
 HTTP / SOCKS5 使用内置轻量拨号器；Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria / Hysteria2 / TUIC / Snell / WireGuard 等通过 [Mihomo](https://github.com/metacubex/mihomo) 出站适配器拨号（Mihomo 为 GPL-3.0）。导入后会保留协议参数，列表只展示节点元信息，不会回显 UUID / 密码等敏感字段。
 
-代理出口按 **凭证 > Provider > 全局** 的顺序覆盖：Provider 设置面板可选「跟随全局 / 直连 / 指定节点」，每个凭证还能单独选择「跟随上游 / 直连 / 指定节点」。未覆盖时沿用网络页的全局模式。
+代理出口按 **凭证 > Provider > 全局** 的顺序覆盖：Provider 设置面板可选「跟随全局 / 直连 / 指定节点」，每个凭证还能单独选择「跟随上游 / 直连 / 指定节点」。未覆盖时沿用网络页的全局模式。代理节点、导入的订阅和启用状态都会自动写入 SQLite，重新部署/重启后恢复。
 
 ## 管理台
 
-管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，每行有启用开关、状态、凭证数与「设置」面板；拖动行即可调整优先级，未可用时可点「恢复」重新启用并清空全部凭证冷却。模型页每行可打开「测试模型」，向上游发一次真实请求并查看思考/正文/用量。网络页支持 HTTP / SOCKS5 手动节点，以及 Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / Snell 等类型；日志页展示进程内最近 2000 条系统日志。
+管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，每行有启用开关、状态、凭证数与「设置」面板；拖动行即可调整优先级，未可用时可点「恢复」重新启用并清空全部凭证冷却。模型页每行可打开「测试模型」，向上游发一次真实请求并查看思考/正文/用量。显式映射的目标必须已在上游模型管理中声明并启用；否则不会出现在 `/v1/models`，也不会参与路由，旧映射不会继续生效。网络页支持 HTTP / SOCKS5 手动节点，以及 Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / Snell 等类型；日志页展示 SQLite 中最近 5000 条系统日志（进程内仍保留最近 2000 条环形缓冲）。
 
 设置页的热改项立即生效，写进 `settings` 表的 `runtime` 键，重启后由 `ApplyStoredSettings` 重放（存储优先于 yaml）：
 

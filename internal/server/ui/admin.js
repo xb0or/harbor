@@ -1927,10 +1927,16 @@
   };
 
   async function persistProxy() {
+    if (state.proxy.mode === "proxy" && !state.proxy.active && state.proxy.nodes.length) {
+      state.proxy.active = state.proxy.nodes[0].id;
+    }
+    if (state.proxy.mode === "proxy" && !state.proxy.active) {
+      state.proxy.mode = "direct";
+    }
     var data = await api("/api/proxy", { method: "PUT", body: JSON.stringify(state.proxy) });
     state.proxy = {
       mode: data.mode || "direct", active: data.active || "",
-      nodes: data.nodes || [], clash_url: data.clash_url || ""
+      nodes: data.nodes || [], clash_url: data.clash_url || "", loaded: true
     };
     renderProxy();
     return data;
@@ -1949,8 +1955,12 @@
   actions["proxy.remove"] = function (btn) {
     var id = btn.getAttribute("data-id");
     state.proxy.nodes = state.proxy.nodes.filter(function (n) { return n.id !== id; });
-    if (state.proxy.active === id) state.proxy.active = "";
+    if (state.proxy.active === id) {
+      state.proxy.active = state.proxy.nodes.length ? state.proxy.nodes[0].id : "";
+      if (!state.proxy.active) state.proxy.mode = "direct";
+    }
     renderProxy();
+    persistProxy().then(function () { toast("节点已删除"); }).catch(function (e) { toast(e.message, true); loadProxy(); });
   };
 
   actions["proxy.clash"] = function (btn) {
@@ -1965,7 +1975,8 @@
       (data.nodes || []).forEach(function (n) { byID[n.id] = n; });
       state.proxy.nodes = Object.keys(byID).map(function (id) { return byID[id]; });
       renderProxy();
-      toast("已导入 " + (data.nodes || []).length + " 个节点，点节点行「使用」启用");
+      await persistProxy();
+      toast("已导入并保存 " + (data.nodes || []).length + " 个节点，点节点行「使用」启用");
     });
   };
 
@@ -1990,7 +2001,7 @@
     });
     if (!state.proxy.active) state.proxy.active = state.proxy.nodes[state.proxy.nodes.length - 1].id;
     renderProxy();
-    toast("节点已添加，保存后生效");
+    persistProxy().then(function () { toast("节点已添加并保存"); }).catch(function (e) { toast(e.message, true); loadProxy(); });
   };
 
 

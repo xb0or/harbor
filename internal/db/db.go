@@ -150,6 +150,14 @@ func (d *DB) Migrate() error {
 			value      TEXT NOT NULL,
 			updated_at DATETIME NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS logs (
+			id         INTEGER PRIMARY KEY AUTOINCREMENT,
+			ts         DATETIME NOT NULL,
+			level      TEXT NOT NULL,
+			message    TEXT NOT NULL,
+			attrs      TEXT NOT NULL DEFAULT '{}'
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts DESC)`,
 	}
 	for _, s := range stmts {
 		if _, err := d.sql.Exec(s); err != nil {
@@ -893,6 +901,73 @@ func escapeLike(s string) string {
 	return s
 }
 
+// RequestAggregate 是概览页按天聚合的请求统计。
+type RequestAggregate struct {
+	Requests     int64
+	Success      int64
+	Failed       int64
+	Queued       int64
+	TokensIn     int64
+	TokensOut    int64
+	TokensCached int64
+	P50WaitMs    int64
+	P95WaitMs    int64
+	MaxWaitMs    int64
+}
+
+// TodayStats 从持久化请求审计聚合指定日期（本地时区）的概览数据。
+func (d *DB) TodayStats(day time.Time) (RequestAggregate, error) {
+	date := day.In(time.Local).Format("2006-01-02")
+	var a RequestAggregate
+	err := d.sql.QueryRow(`
+		SELECT COUNT(*),
+			IFNULL(SUM(CASE WHEN status='success' THEN 1 ELSE 0 END),0),
+			IFNULL(SUM(CASE WHEN status<>'success' THEN 1 ELSE 0 END),0),
+			IFNULL(SUM(CASE WHEN queue_wait_ms>0 THEN 1 ELSE 0 END),0),
+			IFNULL(SUM(tokens_in),0),
+			IFNULL(SUM(tokens_out),0),
+			IFNULL(SUM(cached_tokens),0),
+			IFNULL(MAX(queue_wait_ms),0)
+		FROM requests WHERE substr(finished_at,1,10)=?`, date).
+		Scan(&a.Requests, &a.Success, &a.Failed, &a.Queued,
+			&a.TokensIn, &a.TokensOut, &a.TokensCached, &a.MaxWaitMs)
+	if err != nil {
+		return a, fmt.Errorf("today stats: %w", err)
+	}
+	rows, err := d.sql.Query(`
+		SELECT queue_wait_ms FROM requests
+		WHERE substr(finished_at,1,10)=? AND queue_wait_ms>0
+		ORDER BY queue_wait_ms`, date)
+	if err != nil {
+		return a, fmt.Errorf("today waits: %w", err)
+	}
+	defer rows.Close()
+	var waits []int64
+	for rows.Next() {
+		var wait int64
+		if err := rows.Scan(&wait); err != nil {
+			return a, err
+		}
+		waits = append(waits, wait)
+	}
+	if err := rows.Err(); err != nil {
+		return a, err
+	}
+	n := len(waits)
+	if n > 0 {
+		a.P50WaitMs = waits[n/2]
+		idx := (95*n + 99) / 100 // ceil(n*0.95)
+		if idx < 1 {
+			idx = 1
+		}
+		if idx > n {
+			idx = n
+		}
+		a.P95WaitMs = waits[idx-1]
+	}
+	return a, nil
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -1401,6 +1476,78 @@ func (d *DB) SetSetting(key, value string) error {
 		return fmt.Errorf("set setting: %w", err)
 	}
 	return nil
+}
+
+// LogEntry 是持久化系统日志。
+type LogEntry struct {
+	Time    time.Time         `json:"time"`
+	Level   string            `json:"level"`
+	Message string            `json:"message"`
+	Attrs   map[string]string `json:"attrs,omitempty"`
+}
+
+// AppendLog 持久化一条系统日志，并保留最近 5000 条。
+func (d *DB) AppendLog(entry LogEntry) error {
+	if entry.Time.IsZero() {
+		entry.Time = time.Now()
+	}
+	attrs, err := json.Marshal(entry.Attrs)
+	if err != nil {
+		return fmt.Errorf("marshal log attrs: %w", err)
+	}
+	if _, err := d.sql.Exec(`
+		INSERT INTO logs (ts, level, message, attrs) VALUES (?, ?, ?, ?)`,
+		entry.Time, strings.ToLower(strings.TrimSpace(entry.Level)), entry.Message, string(attrs)); err != nil {
+		return fmt.Errorf("append log: %w", err)
+	}
+	_, _ = d.sql.Exec(`DELETE FROM logs WHERE id <= (SELECT IFNULL(MAX(id),0)-5000 FROM logs)`)
+	return nil
+}
+
+// ListLogs 返回最近的持久化系统日志。
+func (d *DB) ListLogs(level string, since time.Time, limit int) ([]LogEntry, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	var (
+		where []string
+		args  []any
+	)
+	if level = strings.ToLower(strings.TrimSpace(level)); level != "" {
+		where = append(where, "level = ?")
+		args = append(args, level)
+	}
+	if !since.IsZero() {
+		where = append(where, "ts >= ?")
+		args = append(args, since)
+	}
+	clause := "1=1"
+	if len(where) > 0 {
+		clause = strings.Join(where, " AND ")
+	}
+	args = append(args, limit)
+	rows, err := d.sql.Query(`
+		SELECT ts, level, message, attrs FROM logs
+		WHERE `+clause+` ORDER BY id DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list logs: %w", err)
+	}
+	defer rows.Close()
+	out := make([]LogEntry, 0, limit)
+	for rows.Next() {
+		var (
+			entry LogEntry
+			attrs string
+		)
+		if err := rows.Scan(&entry.Time, &entry.Level, &entry.Message, &attrs); err != nil {
+			return nil, err
+		}
+		if attrs != "" {
+			_ = json.Unmarshal([]byte(attrs), &entry.Attrs)
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
 }
 
 // --- routes ---

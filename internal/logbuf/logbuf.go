@@ -1,4 +1,5 @@
-// Package logbuf 在内存中保留最近日志，供管理台查看系统日志。
+// Package logbuf 在内存中保留最近日志，供管理台查看系统日志；
+// 可选的 sink 会把日志同步到 SQLite，重启后仍可查询。
 package logbuf
 
 import (
@@ -23,6 +24,7 @@ type Buffer struct {
 	mu      sync.Mutex
 	max     int
 	entries []Entry
+	sink    func(Entry)
 }
 
 // Default 是进程共享的日志缓冲（容量 2000 条）。
@@ -52,13 +54,31 @@ func (b *Buffer) Add(rec slog.Record) {
 		entry.Attrs = nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if len(b.entries) >= b.max {
 		copy(b.entries, b.entries[1:])
 		b.entries[len(b.entries)-1] = entry
+	} else {
+		b.entries = append(b.entries, entry)
+	}
+	sink := b.sink
+	b.mu.Unlock()
+	if sink != nil {
+		sink(entry)
+	}
+}
+
+// SetSink 设置持久化接收器，并把当前缓冲中的日志回放给它。
+func (b *Buffer) SetSink(fn func(Entry)) {
+	b.mu.Lock()
+	b.sink = fn
+	entries := append([]Entry(nil), b.entries...)
+	b.mu.Unlock()
+	if fn == nil {
 		return
 	}
-	b.entries = append(b.entries, entry)
+	for _, entry := range entries {
+		fn(entry)
+	}
 }
 
 // List 按时间倒序返回最近的日志。

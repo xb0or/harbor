@@ -1,6 +1,7 @@
 // Package stats 维护 Harbor 的自用统计（计划书 §12）：
 // 今日请求数 / Token 用量 / 排队等待分位数。
-// P0 内存实现，重启清零。
+// 内存实现用于无 SQLite 的纯内存模式；服务端有 DB 时 /api/stats 会用
+// requests 审计表聚合覆盖，重启不丢。
 package stats
 
 import (
