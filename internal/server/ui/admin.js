@@ -1841,12 +1841,12 @@
     var p = state.proxy;
     var rows = p.nodes.map(proxyNodeRow).join("");
     el.pages.proxy.innerHTML =
-      pageHead("HARBOR / NETWORK", "网络代理", "上游 LLM 请求的出站代理；支持 HTTP / SOCKS5，或从 Clash 订阅导入节点。",
+      pageHead("HARBOR / NETWORK", "网络代理", "HTTP/SOCKS5 可手动添加；Clash 订阅支持 SS / VMess / VLESS / Trojan / Hysteria2 / TUIC 等类型。",
         '<button type="button" class="btn ghost" data-act="proxy.reload">' + icon("refresh") + "刷新</button>" +
         '<button type="button" class="btn" data-act="proxy.save">' + icon("check") + "保存</button>") +
       '<div class="settings"><section class="card"><div class="card-head"><div><h3>出站模式</h3><p>直连或使用选中的代理节点；保存后对后续上游请求立即生效。</p></div></div>' +
       '<div class="card-body">' + seg("proxy.mode", p.mode, [["direct", "直连"], ["proxy", "使用代理"]]) + "</div></section>" +
-      '<section class="card"><div class="card-head"><div><h3>Clash 订阅</h3><p>粘贴 Clash 订阅链接，导入其中的 HTTP / SOCKS5 节点。</p></div></div><div class="card-body">' +
+      '<section class="card"><div class="card-head"><div><h3>Clash 订阅</h3><p>粘贴 Clash 订阅链接，导入其中的 HTTP/SOCKS5/SS/VMess/VLESS/Trojan/Hysteria2/TUIC 等节点。</p></div></div><div class="card-body">' +
       '<label class="field"><span>订阅链接</span><input class="ctl mono" id="proxy-clash-url" placeholder="https://example.com/clash.yaml" value="' + esc(p.clash_url) + '"></label>' +
       '<div class="setting-foot"><button type="button" class="btn ghost" data-act="proxy.clash">' + icon("arrow-down") + "导入节点</button></div></div></section>" +
       '<section class="card"><div class="card-head"><div><h3>代理节点</h3><p>选择当前节点；删除后记得保存。</p></div></div>' +

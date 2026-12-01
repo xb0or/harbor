@@ -17,6 +17,7 @@ type proxySettings struct {
 	Active   string          `json:"active"`
 	Nodes    []netproxy.Node `json:"nodes"`
 	ClashURL string          `json:"clash_url"`
+	closeFn  func()
 }
 
 func (s *Server) loadProxyConfig() {
@@ -40,6 +41,10 @@ func (s *Server) loadProxyConfig() {
 }
 
 func (s *Server) applyProxyLocked() {
+	if s.proxyCfg.closeFn != nil {
+		s.proxyCfg.closeFn()
+		s.proxyCfg.closeFn = nil
+	}
 	if s.proxyCfg.Mode != "proxy" {
 		provider.SetProxyDialer(nil)
 		return
@@ -48,12 +53,13 @@ func (s *Server) applyProxyLocked() {
 		if node.ID != s.proxyCfg.Active {
 			continue
 		}
-		dial, err := netproxy.Dialer(node)
+		dial, closeFn, err := netproxy.DialerWithClose(node)
 		if err != nil {
 			s.log.Warn("apply proxy failed", "node", node.Name, "err", err.Error())
 			provider.SetProxyDialer(nil)
 			return
 		}
+		s.proxyCfg.closeFn = closeFn
 		provider.SetProxyDialer(dial)
 		s.log.Info("outbound proxy enabled", "node", node.Name, "type", node.Type)
 		return
@@ -65,8 +71,10 @@ func (s *Server) proxyView() proxySettings {
 	s.proxyMu.RLock()
 	defer s.proxyMu.RUnlock()
 	out := s.proxyCfg
+	out.closeFn = nil
 	out.Nodes = append([]netproxy.Node(nil), s.proxyCfg.Nodes...)
 	for i := range out.Nodes {
+		out.Nodes[i].Raw = nil
 		if out.Nodes[i].Password != "" {
 			out.Nodes[i].Password = "***"
 		}
@@ -93,11 +101,12 @@ func (s *Server) handlePutProxy(w http.ResponseWriter, r *http.Request) {
 	for i := range req.Nodes {
 		node := &req.Nodes[i]
 		node.Type = strings.ToLower(strings.TrimSpace(node.Type))
-		if node.Type != "http" && node.Type != "socks5" {
-			s.writeError(w, s.newRequestID(), invalidRequestErr("代理类型只能是 http 或 socks5"))
+		if !netproxy.IsKnownType(node.Type) {
+			s.writeError(w, s.newRequestID(), invalidRequestErr("不支持的代理类型: "+node.Type))
 			return
 		}
 		node.Host = strings.TrimSpace(node.Host)
+		node.Name = strings.TrimSpace(node.Name)
 		if node.Host == "" || node.Port < 1 || node.Port > 65535 {
 			s.writeError(w, s.newRequestID(), invalidRequestErr("代理地址或端口无效"))
 			return
@@ -110,19 +119,47 @@ func (s *Server) handlePutProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[node.ID] = true
-		if node.Password == "***" || node.Password == "" {
-			if existing := s.proxyPassword(node.ID); existing != "" {
-				node.Password = existing
+		if existing, ok := s.proxyNode(node.ID); ok {
+			if node.Password == "***" || node.Password == "" {
+				node.Password = existing.Password
+			}
+			if len(node.Raw) == 0 {
+				node.Raw = existing.Raw
+			}
+		}
+		if node.Type != "http" && node.Type != "https" && node.Type != "socks5" && len(node.Raw) == 0 {
+			s.writeError(w, s.newRequestID(), invalidRequestErr("节点 "+node.Name+" 缺少协议参数，请重新导入 Clash 订阅"))
+			return
+		}
+		if len(node.Raw) > 0 {
+			node.Raw["type"] = node.Type
+			node.Raw["server"] = node.Host
+			node.Raw["port"] = node.Port
+			if node.Name != "" {
+				node.Raw["name"] = node.Name
 			}
 		}
 	}
 	if req.Mode == "proxy" {
 		found := false
 		for _, node := range req.Nodes {
-			if node.ID == req.Active {
-				found = true
-				break
+			if node.ID != req.Active {
+				continue
 			}
+			found = true
+			dial, closeFn, err := netproxy.DialerWithClose(node)
+			if err != nil {
+				s.writeError(w, s.newRequestID(), invalidRequestErr("代理节点不可用: "+err.Error()))
+				return
+			}
+			if dial == nil {
+				s.writeError(w, s.newRequestID(), invalidRequestErr("代理节点拨号器无效"))
+				return
+			}
+			if closeFn != nil {
+				closeFn()
+			}
+			break
 		}
 		if !found {
 			s.writeError(w, s.newRequestID(), invalidRequestErr("启用代理时必须选择一个节点"))
@@ -130,7 +167,11 @@ func (s *Server) handlePutProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.proxyMu.Lock()
+	if s.proxyCfg.closeFn != nil {
+		s.proxyCfg.closeFn()
+	}
 	s.proxyCfg = req
+	s.proxyCfg.closeFn = nil
 	s.applyProxyLocked()
 	s.proxyMu.Unlock()
 	if s.store != nil {
@@ -152,6 +193,24 @@ func (s *Server) proxyPassword(id string) string {
 		}
 	}
 	return ""
+}
+
+func (s *Server) proxyNode(id string) (netproxy.Node, bool) {
+	s.proxyMu.RLock()
+	defer s.proxyMu.RUnlock()
+	for _, node := range s.proxyCfg.Nodes {
+		if node.ID == id {
+			out := node
+			if len(node.Raw) > 0 {
+				out.Raw = make(map[string]any, len(node.Raw))
+				for k, v := range node.Raw {
+					out.Raw[k] = v
+				}
+			}
+			return out, true
+		}
+	}
+	return netproxy.Node{}, false
 }
 
 func (s *Server) handleProxyClash(w http.ResponseWriter, r *http.Request) {

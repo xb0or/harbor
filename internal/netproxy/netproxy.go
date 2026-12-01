@@ -1,4 +1,6 @@
-// Package netproxy 提供出站 HTTP / SOCKS5 代理拨号与 Clash 订阅解析。
+// Package netproxy 提供出站代理拨号与 Clash 订阅解析。
+// HTTP/SOCKS5 使用轻量原生实现；SS/VMess/VLESS/Trojan/Hysteria2/TUIC 等
+// 协议节点通过 Mihomo 出站适配器拨号。
 package netproxy
 
 import (
@@ -11,33 +13,56 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
+	mhAdapter "github.com/metacubex/mihomo/adapter"
+	C "github.com/metacubex/mihomo/constant"
 	"gopkg.in/yaml.v3"
 )
 
 // Node 是一个可用的出站代理节点。
 type Node struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Type     string `json:"type"` // http | socks5
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
+	ID       string         `json:"id"`
+	Name     string         `json:"name"`
+	Type     string         `json:"type"` // http | socks5 | ss | vmess | vless | trojan | hysteria2 | ...
+	Host     string         `json:"host"`
+	Port     int            `json:"port"`
+	Username string         `json:"username,omitempty"`
+	Password string         `json:"password,omitempty"`
+	Raw      map[string]any `json:"raw,omitempty"` // 协议参数（UUID/cipher/TLS 等）；API 视图会移除
 }
+
+var knownTypes = map[string]bool{
+	"http": true, "https": true, "socks5": true, "socks": true,
+	"ss": true, "ssr": true, "vmess": true, "vless": true, "trojan": true,
+	"hysteria": true, "hysteria2": true, "tuic": true, "snell": true,
+	"wireguard": true, "ssh": true, "anytls": true, "mieru": true,
+	"shadowtls": true, "shadowquic": true, "masque": true, "sudoku": true,
+}
+
+// IsKnownType 返回 Clash 节点类型是否在支持列表内。
+func IsKnownType(typ string) bool { return knownTypes[strings.ToLower(strings.TrimSpace(typ))] }
 
 // Dialer 返回一个符合 net.Dialer.DialContext 签名的代理拨号器。
 func Dialer(node Node) (func(ctx context.Context, network, addr string) (net.Conn, error), error) {
+	dial, _, err := DialerWithClose(node)
+	return dial, err
+}
+
+// DialerWithClose 同 Dialer，并返回释放底层协议资源的函数。
+func DialerWithClose(node Node) (func(ctx context.Context, network, addr string) (net.Conn, error), func(), error) {
 	switch strings.ToLower(strings.TrimSpace(node.Type)) {
 	case "http", "https":
-		return httpDialer(node)
+		dial, err := httpDialer(node)
+		return dial, func() {}, err
 	case "socks5", "socks":
-		return socks5Dialer(node)
+		dial, err := socks5Dialer(node)
+		return dial, func() {}, err
 	default:
-		return nil, fmt.Errorf("unsupported proxy type %q", node.Type)
+		return mihomoDialer(node)
 	}
 }
 
@@ -102,6 +127,64 @@ func socks5Dialer(node Node) (func(context.Context, string, string) (net.Conn, e
 		_ = conn.SetDeadline(time.Time{})
 		return conn, nil
 	}, nil
+}
+
+// mihomoDialer 用 Mihomo 的出站适配器支持 Clash 的 SS/VMess/VLESS/Trojan/Hysteria2/TUIC 等类型。
+func mihomoDialer(node Node) (func(context.Context, string, string) (net.Conn, error), func(), error) {
+	typ := strings.ToLower(strings.TrimSpace(node.Type))
+	if !IsKnownType(typ) {
+		return nil, nil, fmt.Errorf("unsupported proxy type %q", node.Type)
+	}
+	if len(node.Raw) == 0 {
+		return nil, nil, fmt.Errorf("proxy type %q requires imported protocol options", node.Type)
+	}
+	mapping := make(map[string]any, len(node.Raw)+4)
+	for k, v := range node.Raw {
+		mapping[k] = v
+	}
+	mapping["type"] = typ
+	mapping["server"] = node.Host
+	mapping["port"] = node.Port
+	if strings.TrimSpace(node.Name) != "" {
+		mapping["name"] = node.Name
+	} else {
+		mapping["name"] = net.JoinHostPort(node.Host, strconv.Itoa(node.Port))
+	}
+	proxy, err := mhAdapter.ParseProxy(mapping)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build %s proxy: %w", typ, err)
+	}
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if network != "" && network != "tcp" && network != "tcp4" && network != "tcp6" {
+			return nil, fmt.Errorf("proxy %s only supports tcp", typ)
+		}
+		host, portText, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid target port")
+		}
+		meta := &C.Metadata{
+			NetWork: C.TCP,
+			Type:    C.SOCKS5,
+			Host:    host,
+			DstPort: uint16(port),
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if addr, err := netip.ParseAddr(host); err == nil {
+				meta.DstIP = addr
+				meta.Host = ""
+			}
+		}
+		conn, err := proxy.DialContext(ctx, meta)
+		if err != nil {
+			return nil, err
+		}
+		return conn, nil
+	}
+	return dial, func() { _ = proxy.Close() }, nil
 }
 
 func socks5Handshake(conn net.Conn, node Node, target string) error {
@@ -201,17 +284,10 @@ func socks5Handshake(conn net.Conn, node Node, target string) error {
 }
 
 type clashDocument struct {
-	Proxies []struct {
-		Name     string `yaml:"name"`
-		Type     string `yaml:"type"`
-		Server   string `yaml:"server"`
-		Port     int    `yaml:"port"`
-		Username string `yaml:"username"`
-		Password string `yaml:"password"`
-	} `yaml:"proxies"`
+	Proxies []map[string]any `yaml:"proxies"`
 }
 
-// ParseClash 解析 Clash 订阅里的 http / socks5 节点。
+// ParseClash 解析 Clash 订阅里的全部可识别节点类型（SS/SSR/VMess/VLESS/Trojan/Hysteria2/TUIC 等）。
 func ParseClash(data []byte) ([]Node, error) {
 	var doc clashDocument
 	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Proxies) == 0 {
@@ -229,34 +305,74 @@ func ParseClash(data []byte) ([]Node, error) {
 	out := make([]Node, 0, len(doc.Proxies))
 	seen := map[string]bool{}
 	for _, p := range doc.Proxies {
-		typ := strings.ToLower(strings.TrimSpace(p.Type))
-		if typ != "http" && typ != "socks5" && typ != "socks" {
+		typ := strings.ToLower(strings.TrimSpace(asString(p["type"])))
+		if typ == "" || !IsKnownType(typ) {
 			continue
 		}
 		if typ == "socks" {
 			typ = "socks5"
 		}
-		if p.Server == "" || p.Port <= 0 || p.Port > 65535 {
+		server := strings.TrimSpace(asString(p["server"]))
+		port := asInt(p["port"])
+		if server == "" || port <= 0 || port > 65535 {
 			continue
 		}
-		id := NodeID(typ, p.Server, p.Port, p.Username)
+		name := strings.TrimSpace(asString(p["name"]))
+		if name == "" {
+			name = net.JoinHostPort(server, strconv.Itoa(port))
+		}
+		key := name + "|" + asString(p["uuid"]) + "|" + asString(p["password"]) + "|" + asString(p["cipher"])
+		id := NodeID(typ, server, port, key)
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
-		name := strings.TrimSpace(p.Name)
-		if name == "" {
-			name = net.JoinHostPort(p.Server, strconv.Itoa(p.Port))
+		raw := make(map[string]any, len(p))
+		for k, v := range p {
+			raw[k] = v
 		}
-		out = append(out, Node{
-			ID: id, Name: name, Type: typ, Host: p.Server, Port: p.Port,
-			Username: p.Username, Password: p.Password,
-		})
+		node := Node{ID: id, Name: name, Type: typ, Host: server, Port: port, Raw: raw}
+		if typ == "http" || typ == "https" || typ == "socks5" {
+			node.Username = asString(p["username"])
+			node.Password = asString(p["password"])
+		}
+		out = append(out, node)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("clash subscription has no http/socks5 nodes")
+		return nil, fmt.Errorf("clash subscription has no supported nodes")
 	}
 	return out, nil
+}
+
+func asString(v any) string {
+	switch value := v.(type) {
+	case string:
+		return value
+	case fmt.Stringer:
+		return value.String()
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+func asInt(v any) int {
+	switch value := v.(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	case uint64:
+		return int(value)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(value))
+		return n
+	default:
+		return 0
+	}
 }
 
 // FetchClash 拉取并解析 Clash 订阅。

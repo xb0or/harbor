@@ -117,14 +117,18 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 | 容错 | 多凭证 / 多 Provider failover · 冷却 · `Retry-After`（整数秒 + HTTP 日期）· 重试总预算 |
 | 流式 | SSE · 空闲心跳保活 · `X-Accel-Buffering: no` · 客户端断开即释放 |
 | 可观测 | `X-Request-Id` 贯穿 · 请求审计落库 · 实时请求状态 · 系统日志 · 管理台九页 · p50/p95 等待 |
-| 出站 | 全局 HTTP / SOCKS5 代理 · Clash 订阅节点导入 · 直连/代理切换 |
+| 出站 | 全局 HTTP / SOCKS5 手动代理 · Clash 订阅多协议导入（SS/SSR/VMess/VLESS/Trojan/Hysteria/Hysteria2/TUIC/Snell 等） · 直连/代理切换 |
 | 上游请求头 | 按 Provider 自定义请求头 · 可选透传客户端请求头（过滤鉴权/Cookie/连接级头） |
 | 持久化 | SQLite 可选 · 凭证 AES-256-GCM · 运行设置热改落库 |
 | 部署 | 单二进制 / Dockerfile / Zeabur / Fly.io / 反向代理 |
 
+### 多协议代理
+
+HTTP / SOCKS5 使用内置轻量拨号器；Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria / Hysteria2 / TUIC / Snell / WireGuard 等通过 [Mihomo](https://github.com/metacubex/mihomo) 出站适配器拨号（Mihomo 为 GPL-3.0）。导入后会保留协议参数，列表只展示节点元信息，不会回显 UUID / 密码等敏感字段。
+
 ## 管理台
 
-管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，每行有启用开关、状态、凭证数与「设置」面板；拖动行即可调整优先级，未可用时可点「恢复」重新启用并清空全部凭证冷却。模型页每行可打开「测试模型」，向上游发一次真实请求并查看思考/正文/用量。网络页支持 HTTP / SOCKS5 节点与 Clash 订阅导入；日志页展示进程内最近 2000 条系统日志。
+管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，每行有启用开关、状态、凭证数与「设置」面板；拖动行即可调整优先级，未可用时可点「恢复」重新启用并清空全部凭证冷却。模型页每行可打开「测试模型」，向上游发一次真实请求并查看思考/正文/用量。网络页支持 HTTP / SOCKS5 手动节点，以及 Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / Snell 等类型；日志页展示进程内最近 2000 条系统日志。
 
 设置页的热改项立即生效，写进 `settings` 表的 `runtime` 键，重启后由 `ApplyStoredSettings` 重放（存储优先于 yaml）：
 
