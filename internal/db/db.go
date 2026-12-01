@@ -138,6 +138,7 @@ func (d *DB) Migrate() error {
 			headers       TEXT NOT NULL DEFAULT '{}',
 			pass_headers  INTEGER NOT NULL DEFAULT 0,
 			disabled      INTEGER NOT NULL DEFAULT 0,
+			proxy_id      TEXT NOT NULL DEFAULT '',
 			created_at    DATETIME NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS routes (
@@ -170,6 +171,9 @@ func (d *DB) Migrate() error {
 	}
 	if err := d.migrateApiKeysName(); err != nil {
 		return fmt.Errorf("migrate api_keys name: %w", err)
+	}
+	if err := d.migrateProviderCredentialsProxy(); err != nil {
+		return fmt.Errorf("migrate provider credentials proxy: %w", err)
 	}
 	// Provider 排序、上游请求头与透传开关。
 	if err := d.migrateProvidersMeta(); err != nil {
@@ -216,6 +220,7 @@ const credTableSQL = `CREATE TABLE IF NOT EXISTS provider_credentials (
 	secret_fingerprint TEXT NOT NULL DEFAULT '',
 	status           TEXT NOT NULL DEFAULT 'active',
 	cooldown_until   DATETIME,
+	proxy_id         TEXT NOT NULL DEFAULT '',
 	UNIQUE(provider_id, secret_fingerprint)
 )`
 
@@ -1054,6 +1059,7 @@ type Credential struct {
 	SecretFingerprint string // sha256(明文 secret) hex；稳定去重键，避免重启膨胀
 	Status            string
 	CooldownUntil     time.Time
+	ProxyID           string
 }
 
 // UpsertCredential 幂等写入凭证（secret 加密后调用方传入）。
@@ -1061,14 +1067,15 @@ type Credential struct {
 func (d *DB) UpsertCredential(c *Credential) error {
 	_, err := d.sql.Exec(`
 		INSERT INTO provider_credentials (id, provider_id, secret_encrypted,
-			secret_fingerprint, status, cooldown_until)
-		VALUES (?, ?, ?, ?, ?, ?)
+			secret_fingerprint, status, cooldown_until, proxy_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(provider_id, secret_fingerprint) DO UPDATE SET
 			id=excluded.id,
 			secret_encrypted=excluded.secret_encrypted,
-			status=excluded.status, cooldown_until=excluded.cooldown_until`,
+			status=excluded.status, cooldown_until=excluded.cooldown_until,
+			proxy_id=excluded.proxy_id`,
 		c.ID, c.ProviderID, c.SecretEncrypted, c.SecretFingerprint,
-		c.Status, nullTime(c.CooldownUntil),
+		c.Status, nullTime(c.CooldownUntil), c.ProxyID,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert credential: %w", err)
@@ -1094,7 +1101,7 @@ func (d *DB) UpdateCredentialFingerprint(providerID, id, fingerprint string) err
 // ListCredentials 列出全部凭证（密文）。
 func (d *DB) ListCredentials() ([]*Credential, error) {
 	rows, err := d.sql.Query(`
-		SELECT id, provider_id, secret_encrypted, secret_fingerprint, status, cooldown_until
+		SELECT id, provider_id, secret_encrypted, secret_fingerprint, status, cooldown_until, proxy_id
 		FROM provider_credentials`)
 	if err != nil {
 		return nil, fmt.Errorf("list credentials: %w", err)
@@ -1107,7 +1114,7 @@ func (d *DB) ListCredentials() ([]*Credential, error) {
 			cd sql.NullTime
 		)
 		if err := rows.Scan(&c.ID, &c.ProviderID, &c.SecretEncrypted,
-			&c.SecretFingerprint, &c.Status, &cd); err != nil {
+			&c.SecretFingerprint, &c.Status, &cd, &c.ProxyID); err != nil {
 			return nil, err
 		}
 		c.CooldownUntil = cd.Time
@@ -1131,6 +1138,19 @@ func (d *DB) migrateApiKeysName() error {
 	return err
 }
 
+// migrateProviderCredentialsProxy 为旧版 provider_credentials 增加代理覆盖列。
+func (d *DB) migrateProviderCredentialsProxy() error {
+	columns, err := tableColumns(d.sql, "provider_credentials")
+	if err != nil {
+		return err
+	}
+	if columns["proxy_id"] {
+		return nil
+	}
+	_, err = d.sql.Exec(`ALTER TABLE provider_credentials ADD COLUMN proxy_id TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
 // migrateProvidersMeta 补齐 Provider 排序、上游请求头与透传开关。
 func (d *DB) migrateProvidersMeta() error {
 	columns, err := tableColumns(d.sql, "providers")
@@ -1145,6 +1165,7 @@ func (d *DB) migrateProvidersMeta() error {
 		{"headers", "TEXT NOT NULL DEFAULT '{}'"},
 		{"pass_headers", "INTEGER NOT NULL DEFAULT 0"},
 		{"disabled", "INTEGER NOT NULL DEFAULT 0"},
+		{"proxy_id", "TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, add := range adds {
 		if columns[add.name] {
@@ -1186,6 +1207,7 @@ type ProviderRow struct {
 	Headers     map[string]string
 	PassHeaders bool
 	Disabled    bool
+	ProxyID     string
 	CreatedAt   time.Time
 }
 
@@ -1216,17 +1238,18 @@ func (d *DB) UpsertProvider(p *ProviderRow) error {
 	}
 	_, err = d.sql.Exec(`
 		INSERT INTO providers (id, name, type, base_url, models, timeout, cooldown,
-			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, disabled, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, disabled, proxy_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET
 			id=excluded.id, type=excluded.type, base_url=excluded.base_url,
 			models=excluded.models, timeout=excluded.timeout, cooldown=excluded.cooldown,
 			concurrency=excluded.concurrency, rpm=excluded.rpm,
 			tpm=excluded.tpm, tph=excluded.tph, tpd=excluded.tpd,
 			sort_order=excluded.sort_order, headers=excluded.headers,
-			pass_headers=excluded.pass_headers, disabled=excluded.disabled`,
+			pass_headers=excluded.pass_headers, disabled=excluded.disabled,
+			proxy_id=excluded.proxy_id`,
 		p.ID, p.Name, p.Type, p.BaseURL, string(models), p.Timeout, p.Cooldown,
-		p.Concurrency, p.RPM, p.TPM, p.TPH, p.TPD, p.SortOrder, string(headerJSON), boolInt(p.PassHeaders), boolInt(p.Disabled), p.CreatedAt,
+		p.Concurrency, p.RPM, p.TPM, p.TPH, p.TPD, p.SortOrder, string(headerJSON), boolInt(p.PassHeaders), boolInt(p.Disabled), p.ProxyID, p.CreatedAt,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert provider: %w", err)
@@ -1238,7 +1261,7 @@ func (d *DB) UpsertProvider(p *ProviderRow) error {
 func (d *DB) ListProviders() ([]*ProviderRow, error) {
 	rows, err := d.sql.Query(`
 		SELECT id, name, type, base_url, models, timeout, cooldown,
-			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, disabled, created_at
+			concurrency, rpm, tpm, tph, tpd, sort_order, headers, pass_headers, disabled, proxy_id, created_at
 		FROM providers ORDER BY sort_order, created_at`)
 	if err != nil {
 		return nil, fmt.Errorf("list providers: %w", err)
@@ -1257,7 +1280,7 @@ func (d *DB) ListProviders() ([]*ProviderRow, error) {
 		)
 		if err := rows.Scan(&p.ID, &p.Name, &p.Type, &p.BaseURL, &models,
 			&timeout, &cool, &p.Concurrency, &p.RPM,
-			&p.TPM, &p.TPH, &p.TPD, &p.SortOrder, &headers, &passFlag, &disabled, &p.CreatedAt); err != nil {
+			&p.TPM, &p.TPH, &p.TPD, &p.SortOrder, &headers, &passFlag, &disabled, &p.ProxyID, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.ModelSpecs, p.Models = parseProviderModels(models)

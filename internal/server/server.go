@@ -74,6 +74,8 @@ type Server struct {
 	// 出站代理（管理台可热更新）。
 	proxyMu  sync.RWMutex
 	proxyCfg proxySettings
+	// proxyDialers 缓存全部代理节点的拨号器，供 Provider/凭证代理覆盖按 ID 查询。
+	proxyDialers map[string]proxyDialerEntry
 
 	gateMu  sync.Mutex
 	gateMap map[string]*gateSet // provider name -> gates
@@ -139,20 +141,22 @@ func New(cfg *config.Config, keys *key.Store, mgr *provider.Manager, exec *execu
 		ka.Interval = cfg.Queue.Keepalive
 	}
 	s := &Server{
-		cfg:        cfg,
-		keys:       keys,
-		mgr:        mgr,
-		exec:       exec,
-		sched:      sched,
-		stats:      st,
-		log:        log,
-		store:      store,
-		bodyBudget: newByteBudget(cfg.Server.MaxBodyBytesInFlightBytes()),
-		gateMap:    map[string]*gateSet{},
-		recent:     map[string]*RequestLog{},
-		ka:         ka,
+		cfg:          cfg,
+		keys:         keys,
+		mgr:          mgr,
+		exec:         exec,
+		sched:        sched,
+		stats:        st,
+		log:          log,
+		store:        store,
+		bodyBudget:   newByteBudget(cfg.Server.MaxBodyBytesInFlightBytes()),
+		gateMap:      map[string]*gateSet{},
+		recent:       map[string]*RequestLog{},
+		ka:           ka,
+		proxyDialers: map[string]proxyDialerEntry{},
 	}
 	s.adminPath.Store(cfg.Admin.PathValue())
+	provider.SetProxyLookup(s.lookupProxyDialer)
 	s.loadProxyConfig()
 	s.sched.SetEarlyWait(cfg.Queue.Early429AfterDuration())
 	sched.OnFinished = s.onFinished

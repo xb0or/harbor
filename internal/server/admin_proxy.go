@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -17,13 +20,18 @@ type proxySettings struct {
 	Active   string          `json:"active"`
 	Nodes    []netproxy.Node `json:"nodes"`
 	ClashURL string          `json:"clash_url"`
-	closeFn  func()
+}
+
+type proxyDialerEntry struct {
+	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
+	close func()
 }
 
 func (s *Server) loadProxyConfig() {
 	s.proxyMu.Lock()
 	defer s.proxyMu.Unlock()
 	s.proxyCfg = proxySettings{Mode: "direct"}
+	s.closeProxyDialersLocked()
 	if s.store == nil {
 		return
 	}
@@ -37,31 +45,52 @@ func (s *Server) loadProxyConfig() {
 		return
 	}
 	s.proxyCfg = cfg
+	s.rebuildProxyDialersLocked()
 	s.applyProxyLocked()
 }
 
-func (s *Server) applyProxyLocked() {
-	if s.proxyCfg.closeFn != nil {
-		s.proxyCfg.closeFn()
-		s.proxyCfg.closeFn = nil
+func (s *Server) closeProxyDialersLocked() {
+	for id, entry := range s.proxyDialers {
+		if entry.close != nil {
+			entry.close()
+		}
+		delete(s.proxyDialers, id)
 	}
+}
+
+func (s *Server) rebuildProxyDialersLocked() {
+	if s.proxyDialers == nil {
+		s.proxyDialers = map[string]proxyDialerEntry{}
+	}
+	s.closeProxyDialersLocked()
+	for _, node := range s.proxyCfg.Nodes {
+		dial, closeFn, err := netproxy.DialerWithClose(node)
+		if err != nil {
+			s.log.Warn("build proxy node failed", "node", node.Name, "type", node.Type, "err", err.Error())
+			continue
+		}
+		s.proxyDialers[node.ID] = proxyDialerEntry{dial: dial, close: closeFn}
+	}
+}
+
+func (s *Server) lookupProxyDialer(id string) (func(context.Context, string, string) (net.Conn, error), bool) {
+	s.proxyMu.RLock()
+	entry, ok := s.proxyDialers[id]
+	s.proxyMu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	return entry.dial, true
+}
+
+func (s *Server) applyProxyLocked() {
 	if s.proxyCfg.Mode != "proxy" {
 		provider.SetProxyDialer(nil)
 		return
 	}
-	for _, node := range s.proxyCfg.Nodes {
-		if node.ID != s.proxyCfg.Active {
-			continue
-		}
-		dial, closeFn, err := netproxy.DialerWithClose(node)
-		if err != nil {
-			s.log.Warn("apply proxy failed", "node", node.Name, "err", err.Error())
-			provider.SetProxyDialer(nil)
-			return
-		}
-		s.proxyCfg.closeFn = closeFn
-		provider.SetProxyDialer(dial)
-		s.log.Info("outbound proxy enabled", "node", node.Name, "type", node.Type)
+	if entry, ok := s.proxyDialers[s.proxyCfg.Active]; ok && entry.dial != nil {
+		provider.SetProxyDialer(entry.dial)
+		s.log.Info("outbound proxy enabled", "node", s.proxyCfg.Active)
 		return
 	}
 	provider.SetProxyDialer(nil)
@@ -71,7 +100,6 @@ func (s *Server) proxyView() proxySettings {
 	s.proxyMu.RLock()
 	defer s.proxyMu.RUnlock()
 	out := s.proxyCfg
-	out.closeFn = nil
 	out.Nodes = append([]netproxy.Node(nil), s.proxyCfg.Nodes...)
 	for i := range out.Nodes {
 		out.Nodes[i].Raw = nil
@@ -167,11 +195,9 @@ func (s *Server) handlePutProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.proxyMu.Lock()
-	if s.proxyCfg.closeFn != nil {
-		s.proxyCfg.closeFn()
-	}
+	s.closeProxyDialersLocked()
 	s.proxyCfg = req
-	s.proxyCfg.closeFn = nil
+	s.rebuildProxyDialersLocked()
 	s.applyProxyLocked()
 	s.proxyMu.Unlock()
 	if s.store != nil {
@@ -211,6 +237,17 @@ func (s *Server) proxyNode(id string) (netproxy.Node, bool) {
 		}
 	}
 	return netproxy.Node{}, false
+}
+
+func (s *Server) validateProxyID(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || id == "direct" {
+		return nil
+	}
+	if _, ok := s.proxyNode(id); !ok {
+		return fmt.Errorf("代理节点不存在")
+	}
+	return nil
 }
 
 func (s *Server) handleProxyClash(w http.ResponseWriter, r *http.Request) {

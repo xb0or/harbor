@@ -64,6 +64,7 @@ func (s *Server) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/providers/{name}/credentials", withAuth(s.handleAddCredential))
 	mux.HandleFunc("DELETE /api/providers/{name}/credentials/{credID}", withAuth(s.handleRemoveCredential))
 	mux.HandleFunc("PUT /api/providers/{name}/credentials/{credID}/enabled", withAuth(s.handleSetCredentialEnabled))
+	mux.HandleFunc("PUT /api/providers/{name}/credentials/{credID}/proxy", withAuth(s.handleSetCredentialProxy))
 	mux.HandleFunc("POST /api/providers/{name}/models/test", withAuth(s.handleTestProviderModel))
 	mux.HandleFunc("GET /api/routes", withAuth(s.handleListRoutes))
 	mux.HandleFunc("POST /api/routes", withAuth(s.handleSetRoute))
@@ -219,6 +220,7 @@ func (s *Server) persistProvider(p *provider.Provider) {
 		Headers:     view.Headers,
 		PassHeaders: view.PassHeaders,
 		Disabled:    view.Disabled,
+		ProxyID:     view.ProxyID,
 		CreatedAt:   time.Now(),
 	}
 	if err := s.store.UpsertProvider(row); err != nil {
@@ -273,6 +275,7 @@ func (s *Server) persistSingleCredential(providerName string, c *provider.Creden
 		SecretFingerprint: credentialFingerprint(c.Secret),
 		Status:            credStatusLabel(c),
 		CooldownUntil:     c.CooldownUntil,
+		ProxyID:           c.ProxyID,
 	}); err != nil {
 		s.log.Warn("persist credential failed", "id", c.ID, "err", err.Error())
 	}

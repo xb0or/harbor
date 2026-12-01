@@ -156,6 +156,8 @@ type ProviderConfig struct {
 	PassHeaders bool `yaml:"pass_headers"`
 	// Enabled 控制该 Provider 是否参与路由；省略 = true。
 	Enabled *bool `yaml:"enabled"`
+	// ProxyID 是该 Provider 的出站代理覆盖：空 = 跟随全局；direct = 直连；其他 = 代理节点 ID。
+	ProxyID string `yaml:"proxy_id"`
 }
 
 // IsEnabled 返回配置中的启用状态（默认 true）。

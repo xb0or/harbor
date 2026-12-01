@@ -82,6 +82,7 @@ func RestoreStartup(store *db.DB, keyStore *key.Store, mgr *provider.Manager, ti
 			applyProviderSpecs(p, row)
 			p.UpdateHeaders(row.Headers, row.PassHeaders)
 			p.SetEnabled(!row.Disabled)
+			p.SetProxyID(row.ProxyID)
 			mgr.AddProvider(p)
 			continue
 		}
@@ -94,6 +95,7 @@ func RestoreStartup(store *db.DB, keyStore *key.Store, mgr *provider.Manager, ti
 		p.UpdateLimits(row.Concurrency, row.RPM, row.TPM, row.TPH, row.TPD)
 		p.UpdateHeaders(row.Headers, row.PassHeaders)
 		p.SetEnabled(!row.Disabled)
+		p.SetProxyID(row.ProxyID)
 	}
 
 	persistedCredentials, err := store.ListCredentials()
@@ -120,7 +122,7 @@ func RestoreStartup(store *db.DB, keyStore *key.Store, mgr *provider.Manager, ti
 				log.Warn("upgrade credential fingerprint failed", "id", row.ID, "provider", row.ProviderID, "err", err.Error())
 			}
 		}
-		p.RestoreCredential(row.ID, secret, restoreCredentialStatus(row.Status), row.CooldownUntil)
+		p.RestoreCredential(row.ID, secret, row.ProxyID, restoreCredentialStatus(row.Status), row.CooldownUntil)
 	}
 
 	persistedRoutes, err := store.ListRoutes()
@@ -205,6 +207,7 @@ func MirrorStartup(store *db.DB, keyStore *key.Store, providers []*provider.Prov
 			Concurrency: view.Concurrency, RPM: view.RPM,
 			TPM: view.TPM, TPH: view.TPH, TPD: view.TPD,
 			SortOrder: i, Headers: view.Headers, PassHeaders: view.PassHeaders,
+			Disabled: view.Disabled, ProxyID: view.ProxyID,
 			CreatedAt: time.Now(),
 		}); err != nil {
 			log.Warn("mirror provider failed", "name", view.Name, "err", err.Error())
@@ -223,6 +226,7 @@ func MirrorStartup(store *db.DB, keyStore *key.Store, providers []*provider.Prov
 				SecretFingerprint: credentialFingerprint(c.Secret),
 				Status:            credStatusLabel(c),
 				CooldownUntil:     c.CooldownUntil,
+				ProxyID:           c.ProxyID,
 			}); err != nil {
 				log.Warn("mirror credential failed", "id", c.ID, "err", err.Error())
 			}
@@ -315,6 +319,7 @@ func SeedEmptyFromConfig(store *db.DB, cfg *config.Config, keyStore *key.Store, 
 			)
 			p.UpdateHeaders(pc.Headers, pc.PassHeaders)
 			p.SetEnabled(pc.IsEnabled())
+			p.SetProxyID(pc.ProxyID)
 			mgr.AddProvider(p)
 			if err := persistSeedProvider(store, p, encKey, log); err != nil {
 				log.Warn("seed provider failed", "name", pc.Name, "err", err.Error())
@@ -374,6 +379,7 @@ func persistSeedProvider(store *db.DB, p *provider.Provider, encKey []byte, log 
 		TPM: view.TPM, TPH: view.TPH, TPD: view.TPD,
 		Headers: view.Headers, PassHeaders: view.PassHeaders,
 		Disabled:  view.Disabled,
+		ProxyID:   view.ProxyID,
 		CreatedAt: time.Now(),
 	}); err != nil {
 		return err
@@ -391,6 +397,7 @@ func persistSeedProvider(store *db.DB, p *provider.Provider, encKey []byte, log 
 			SecretFingerprint: credentialFingerprint(c.Secret),
 			Status:            credStatusLabel(c),
 			CooldownUntil:     c.CooldownUntil,
+			ProxyID:           c.ProxyID,
 		}); err != nil {
 			log.Warn("seed credential failed", "id", c.ID, "err", err.Error())
 		}
@@ -460,6 +467,7 @@ func LoadYAMLRuntime(cfg *config.Config, keyStore *key.Store, log *slog.Logger) 
 		)
 		p.UpdateHeaders(pc.Headers, pc.PassHeaders)
 		p.SetEnabled(pc.IsEnabled())
+		p.SetProxyID(pc.ProxyID)
 		providers = append(providers, p)
 		log.Info("provider loaded",
 			"name", pc.Name, "type", pc.Type, "base_url", pc.BaseURL, "credentials", len(pc.Credentials))

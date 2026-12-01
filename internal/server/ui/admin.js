@@ -78,7 +78,7 @@
     keys: [],
     providers: [],
     models: { provider: "", rows: [], q: "", status: "all", view: "all", pick: {}, pickQ: "", probe: null, cols: { ctx: true, caps: true } },
-    proxy: { mode: "direct", active: "", nodes: [], clash_url: "" },
+    proxy: { mode: "direct", active: "", nodes: [], clash_url: "", loaded: false },
     logs: { rows: [], level: "" },
     settings: null
   };
@@ -980,6 +980,7 @@
       var state = c.state || "active";
       return '<div class="ps-cred">' +
         '<div class="ps-cred-main"><span class="mono">' + esc(c.hint || c.id) + '</span><span class="hint">' + esc(c.id) + '</span></div>' +
+        '<select class="ctl ps-proxy-select" data-change="prov.credProxy" data-name="' + esc(p.name) + '" data-cred="' + esc(c.id) + '" aria-label="凭证出站代理">' + proxyOptions(c.proxy_id, "跟随上游") + "</select>" +
         statusBadge(state) +
         '<label class="switch" title="' + (state === "disabled" ? "启用该凭证" : "停用该凭证") + '"><input type="checkbox" data-change="prov.credEnabled" data-name="' + esc(p.name) + '" data-cred="' + esc(c.id) + '"' + (state !== "disabled" ? " checked" : "") + ' aria-label="启用或停用凭证"><span class="track"></span></label>' +
         (state !== "active" ? '<button type="button" class="btn ghost sm" data-act="prov.credRestore" data-name="' + esc(p.name) + '" data-cred="' + esc(c.id) + '">' + icon("refresh") + '恢复</button>' : "") +
@@ -1004,6 +1005,7 @@
       '<section class="ps-section"><h4>基本信息</h4>' +
       '<label class="field"><span>接口类型</span><select class="ctl" name="type">' + PROV_TYPES.map(function (t) { return '<option value="' + t + '"' + (t === p.type ? " selected" : "") + '>' + t + '</option>'; }).join("") + '</select></label>' +
       '<label class="field"><span>服务地址</span><input class="ctl" name="base_url" type="url" required value="' + esc(p.base_url || "") + '"></label>' +
+      '<label class="field"><span>出站代理</span><select class="ctl" name="proxy_id">' + proxyOptions(p.proxy_id, "跟随全局") + '</select><span class="hint">空 = 跟随网络页全局代理；direct = 该上游强制直连；也可指定节点。</span></label>' +
       '<div class="field"><span>模型范围</span><div class="ps-model-link"><strong>' + (p.models || []).length + ' 个启用模型</strong><button type="button" class="btn ghost sm" data-act="prov.models" data-name="' + esc(p.name) + '">模型管理</button></div><span class="hint">模型启用、能力与统一名映射在「模型」页维护，保存设置不会覆盖模型声明。</span></div>' +
       '</section>' +
       '<section class="ps-section"><h4>请求头</h4>' +
@@ -1012,12 +1014,18 @@
       '</section>' +
       '<section class="ps-section"><h4>限流</h4><div class="setting-form">' + limits + '</div></section>' +
       '<section class="ps-section"><h4>访问凭证</h4>' + credRows +
-      '<form class="inline-form" data-form="prov.credAdd" data-name="' + esc(p.name) + '"><input class="ctl" type="password" name="secret" autocomplete="new-password" placeholder="输入上游 API Key" required><button type="submit" class="btn ghost sm">' + icon("plus") + '添加</button></form>' +
+      '<form class="inline-form" data-form="prov.credAdd" data-name="' + esc(p.name) + '"><input class="ctl" type="password" name="secret" autocomplete="new-password" placeholder="输入上游 API Key" required><select class="ctl ps-proxy-select" name="proxy_id">' + proxyOptions("", "跟随上游") + '</select><button type="submit" class="btn ghost sm">' + icon("plus") + '添加</button></form>' +
       '<p class="hint">禁用/冷却中的凭证可点「恢复」立即清空状态；测试模型不会改变凭证状态。</p></section>' +
       '</div></div>';
   }
 
-  function openProviderSettings(name) {
+  async function openProviderSettings(name) {
+    try {
+      await ensureProxyNodes();
+    } catch (e) {
+      toast(e.message, true);
+      return;
+    }
     var p = state.providers.filter(function (x) { return x.name === name; })[0];
     if (!p) return;
     openModal({
@@ -1107,6 +1115,15 @@
       .catch(function (e) { input.checked = !enabled; toast(e.message, true); });
   };
 
+  changes["prov.credProxy"] = function (select) {
+    var name = select.getAttribute("data-name");
+    var cred = select.getAttribute("data-cred");
+    var proxyID = select.value;
+    api("/api/providers/" + encodeURIComponent(name) + "/credentials/" + encodeURIComponent(cred) + "/proxy", { method: "PUT", body: JSON.stringify({ proxy_id: proxyID }) })
+      .then(function () { toast("凭证代理已更新"); return refreshProviderSettings(name); })
+      .catch(function (e) { toast(e.message, true); });
+  };
+
   actions["prov.credRestore"] = function (btn) {
     var name = btn.getAttribute("data-name");
     var cred = btn.getAttribute("data-cred");
@@ -1137,6 +1154,8 @@
       });
       body.headers = headers;
       body.pass_headers = !!(form.querySelector('[name="pass_headers"]') || {}).checked;
+      var proxyNode = form.querySelector('[name="proxy_id"]');
+      if (proxyNode) body.proxy_id = proxyNode.value;
       ["concurrency", "rpm", "tpm", "tph", "tpd"].forEach(function (key) {
         var node = form.querySelector('[name="' + key + '"]');
         if (node) body[key] = Math.max(0, parseInt(node.value, 10) || 0);
@@ -1180,9 +1199,10 @@
     var name = form.getAttribute("data-name");
     var secret = form.querySelector('[name="secret"]').value.trim();
     if (!secret) return;
+    var proxyNode = form.querySelector('[name="proxy_id"]');
     var btn = form.querySelector("button[type=submit]");
     busy(btn, async function () {
-      await api("/api/providers/" + encodeURIComponent(name) + "/credentials", { method: "POST", body: JSON.stringify({ secret: secret }) });
+      await api("/api/providers/" + encodeURIComponent(name) + "/credentials", { method: "POST", body: JSON.stringify({ secret: secret, proxy_id: proxyNode ? proxyNode.value : "" }) });
       toast("凭证已添加");
       await refreshProviderSettings(name);
     });
@@ -1823,29 +1843,60 @@
       mode: data.mode || "direct",
       active: data.active || "",
       nodes: data.nodes || [],
-      clash_url: data.clash_url || ""
+      clash_url: data.clash_url || "",
+      loaded: true
     };
     renderProxy();
   }
 
+  async function ensureProxyNodes() {
+    if (state.proxy.loaded) return;
+    var data = await api("/api/proxy");
+    state.proxy.mode = data.mode || "direct";
+    state.proxy.active = data.active || "";
+    state.proxy.nodes = data.nodes || [];
+    state.proxy.clash_url = data.clash_url || "";
+    state.proxy.loaded = true;
+  }
+
+  function proxyOptions(current, followLabel) {
+    var nodes = state.proxy.nodes || [];
+    var found = !current || current === "direct";
+    var html = '<option value=""' + (!current ? " selected" : "") + ">" + esc(followLabel) + "</option>" +
+      '<option value="direct"' + (current === "direct" ? " selected" : "") + ">直连</option>";
+    nodes.forEach(function (n) {
+      if (n.id === current) found = true;
+      html += '<option value="' + esc(n.id) + '"' + (n.id === current ? " selected" : "") + ">" + esc(n.name || n.id) + " · " + esc(String(n.type || "").toUpperCase()) + "</option>";
+    });
+    if (!found) {
+      html += '<option value="' + esc(current) + '" selected>已失效节点</option>';
+    }
+    return html;
+  }
+
   function proxyNodeRow(node) {
-    return '<tr><td><input type="radio" name="proxy-active" data-act="proxy.active" data-id="' + esc(node.id) + '"' + (state.proxy.active === node.id ? " checked" : "") + ' aria-label="设为当前代理"></td>' +
+    var current = state.proxy.active === node.id;
+    return '<tr><td><input type="radio" name="proxy-active" data-act="proxy.active" data-id="' + esc(node.id) + '"' + (current ? " checked" : "") + ' aria-label="设为当前代理"></td>' +
       "<td>" + esc(node.name || node.id) + "</td>" +
       '<td><span class="badge info">' + esc(String(node.type || "").toUpperCase()) + "</span></td>" +
       '<td class="mono">' + esc(node.host + ":" + node.port) + "</td>" +
       "<td>" + (node.username ? esc(node.username) : '<span class="muted">—</span>') + "</td>" +
-      '<td class="actions"><button type="button" class="icon-btn danger" data-act="proxy.remove" data-id="' + esc(node.id) + '" aria-label="删除节点">' + icon("trash-2") + "</button></td></tr>";
+      '<td class="actions">' + (current ? '<span class="badge ok">当前</span>' : '<button type="button" class="btn ghost sm" data-act="proxy.active" data-id="' + esc(node.id) + '">使用</button>') +
+      '<button type="button" class="icon-btn danger" data-act="proxy.remove" data-id="' + esc(node.id) + '" aria-label="删除节点">' + icon("trash-2") + "</button></td></tr>";
   }
 
   function renderProxy() {
     var p = state.proxy;
     var rows = p.nodes.map(proxyNodeRow).join("");
+    var activeNode = p.nodes.filter(function (n) { return n.id === p.active; })[0];
+    var currentText = p.mode === "proxy" ? (activeNode ? activeNode.name || activeNode.id : "未选择节点") : "直连";
     el.pages.proxy.innerHTML =
       pageHead("HARBOR / NETWORK", "网络代理", "HTTP/SOCKS5 可手动添加；Clash 订阅支持 SS / VMess / VLESS / Trojan / Hysteria2 / TUIC 等类型。",
         '<button type="button" class="btn ghost" data-act="proxy.reload">' + icon("refresh") + "刷新</button>" +
         '<button type="button" class="btn" data-act="proxy.save">' + icon("check") + "保存</button>") +
       '<div class="settings"><section class="card"><div class="card-head"><div><h3>出站模式</h3><p>直连或使用选中的代理节点；保存后对后续上游请求立即生效。</p></div></div>' +
-      '<div class="card-body">' + seg("proxy.mode", p.mode, [["direct", "直连"], ["proxy", "使用代理"]]) + "</div></section>" +
+      '<div class="card-body">' + seg("proxy.mode", p.mode, [["direct", "直连"], ["proxy", "使用代理"]]) +
+      '<p class="proxy-current">当前出口：<strong>' + esc(currentText) + "</strong></p></div></section>" +
       '<section class="card"><div class="card-head"><div><h3>Clash 订阅</h3><p>粘贴 Clash 订阅链接，导入其中的 HTTP/SOCKS5/SS/VMess/VLESS/Trojan/Hysteria2/TUIC 等节点。</p></div></div><div class="card-body">' +
       '<label class="field"><span>订阅链接</span><input class="ctl mono" id="proxy-clash-url" placeholder="https://example.com/clash.yaml" value="' + esc(p.clash_url) + '"></label>' +
       '<div class="setting-foot"><button type="button" class="btn ghost" data-act="proxy.clash">' + icon("arrow-down") + "导入节点</button></div></div></section>" +
@@ -1866,8 +1917,33 @@
     busy(btn, async function () { await loadProxy(); });
   };
 
+  actions["proxy.mode"] = function (btn) {
+    var mode = btn.getAttribute("data-val");
+    state.proxy.mode = mode === "proxy" ? "proxy" : "direct";
+    if (state.proxy.mode === "proxy" && !state.proxy.active && state.proxy.nodes.length) {
+      state.proxy.active = state.proxy.nodes[0].id;
+    }
+    renderProxy();
+  };
+
+  async function persistProxy() {
+    var data = await api("/api/proxy", { method: "PUT", body: JSON.stringify(state.proxy) });
+    state.proxy = {
+      mode: data.mode || "direct", active: data.active || "",
+      nodes: data.nodes || [], clash_url: data.clash_url || ""
+    };
+    renderProxy();
+    return data;
+  }
+
   actions["proxy.active"] = function (node) {
     state.proxy.active = node.getAttribute("data-id");
+    state.proxy.mode = "proxy";
+    renderProxy();
+    persistProxy().then(function () {
+      var active = state.proxy.nodes.filter(function (n) { return n.id === state.proxy.active; })[0];
+      toast("已启用 " + ((active && active.name) || "代理节点"));
+    }).catch(function (e) { toast(e.message, true); loadProxy(); });
   };
 
   actions["proxy.remove"] = function (btn) {
@@ -1888,17 +1964,14 @@
       state.proxy.nodes.forEach(function (n) { byID[n.id] = n; });
       (data.nodes || []).forEach(function (n) { byID[n.id] = n; });
       state.proxy.nodes = Object.keys(byID).map(function (id) { return byID[id]; });
-      if (!state.proxy.active && state.proxy.nodes.length) state.proxy.active = state.proxy.nodes[0].id;
       renderProxy();
-      toast("已导入 " + (data.nodes || []).length + " 个节点，保存后生效");
+      toast("已导入 " + (data.nodes || []).length + " 个节点，点节点行「使用」启用");
     });
   };
 
   actions["proxy.save"] = function (btn) {
     busy(btn, async function () {
-      var data = await api("/api/proxy", { method: "PUT", body: JSON.stringify(state.proxy) });
-      state.proxy = { mode: data.mode || "direct", active: data.active || "", nodes: data.nodes || [], clash_url: data.clash_url || "" };
-      renderProxy();
+      await persistProxy();
       toast("代理设置已保存");
     });
   };
@@ -1920,9 +1993,6 @@
     toast("节点已添加，保存后生效");
   };
 
-  changes["proxy.mode"] = function (node) {
-    state.proxy.mode = node.value;
-  };
 
   /* ================= 日志 ================= */
   async function loadLogs() {

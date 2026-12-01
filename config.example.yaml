@@ -45,6 +45,7 @@ providers:
       - ${OPENAI_KEY_2}
     concurrency: 2       # 上游账号并发上限
     rpm: 60              # 每分钟请求数
+    # proxy_id: ""       # 空=跟随网络页全局代理；direct=强制直连；也可填节点 ID
     tpm: 1000000         # 每分钟 token（P1 生效）
     tph: 60000000        # 每小时 token
     tpd: 1000000000      # 每天 token

@@ -39,6 +39,7 @@ const (
 type Credential struct {
 	ID            string
 	Secret        string
+	ProxyID       string // "" = 跟随 Provider；direct = 直连；其他 = 指定代理节点
 	Status        CredStatus
 	CooldownUntil time.Time
 }
@@ -171,6 +172,7 @@ type Snapshot struct {
 	PublicOnly  bool
 	Headers     map[string]string
 	PassHeaders bool
+	ProxyID     string // "" = 跟随全局；direct = 直连；其他 = 代理节点
 	// Disabled 为 true 时 Provider 不参与路由；直接调用 Execute（管理台测试）仍可用。
 	Disabled bool
 }
@@ -193,6 +195,7 @@ func (p *Provider) Snapshot() Snapshot {
 		PublicOnly:  p.PublicOnly,
 		Headers:     cloneHeaders(p.Headers),
 		PassHeaders: p.PassHeaders,
+		ProxyID:     p.ProxyID,
 		Disabled:    p.Disabled,
 	}
 }
@@ -253,6 +256,7 @@ type Provider struct {
 	PublicOnly  bool
 	Headers     map[string]string
 	PassHeaders bool
+	ProxyID     string
 	Disabled    bool
 
 	mu    sync.RWMutex
@@ -279,6 +283,27 @@ var upstreamHTTPClient = &http.Client{
 // proxyTransport 是管理台配置的全局出站代理（nil = 直连）。
 var proxyTransport atomic.Pointer[http.Transport]
 
+// proxyLookup 由 server 注入：按节点 ID 返回该节点拨号器。
+var proxyLookupMu sync.RWMutex
+var proxyLookup func(id string) (func(ctx context.Context, network, addr string) (net.Conn, error), bool)
+
+// SetProxyLookup 注入按节点 ID 查询拨号器的函数（Provider/凭证代理覆盖用）。
+func SetProxyLookup(fn func(id string) (func(ctx context.Context, network, addr string) (net.Conn, error), bool)) {
+	proxyLookupMu.Lock()
+	proxyLookup = fn
+	proxyLookupMu.Unlock()
+}
+
+func lookupProxyDialer(id string) (func(ctx context.Context, network, addr string) (net.Conn, error), bool) {
+	proxyLookupMu.RLock()
+	fn := proxyLookup
+	proxyLookupMu.RUnlock()
+	if fn == nil || id == "" {
+		return nil, false
+	}
+	return fn(id)
+}
+
 // SetProxyDialer 设置全局出站代理拨号器；nil 恢复直连。
 func SetProxyDialer(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
 	if dial == nil {
@@ -299,6 +324,25 @@ func upstreamClient(publicOnly bool) *http.Client {
 		return publicOnlyHTTPClient
 	}
 	return upstreamHTTPClient
+}
+
+// upstreamClientFor 按代理覆盖选择客户端：direct 直连；空跟随全局；其他查节点。
+func upstreamClientFor(publicOnly bool, proxyID string) *http.Client {
+	if proxyID == "direct" {
+		if publicOnly {
+			return publicOnlyHTTPClient
+		}
+		return upstreamHTTPClient
+	}
+	if proxyID != "" {
+		if dial, ok := lookupProxyDialer(proxyID); ok && dial != nil {
+			tr := http.DefaultTransport.(*http.Transport).Clone()
+			tr.Proxy = nil
+			tr.DialContext = dial
+			return &http.Client{Transport: tr, CheckRedirect: upstreamHTTPClient.CheckRedirect}
+		}
+	}
+	return upstreamClient(publicOnly)
 }
 
 // ActiveProxyDialer 返回当前出站代理拨号器（nil = 直连）。
@@ -428,6 +472,38 @@ func (p *Provider) Enabled() bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return !p.Disabled
+}
+
+// SetProxyID 设置 Provider 级出站代理覆盖；空 = 跟随全局，direct = 直连。
+func (p *Provider) SetProxyID(proxyID string) {
+	p.mu.Lock()
+	p.ProxyID = strings.TrimSpace(proxyID)
+	p.mu.Unlock()
+}
+
+// SetCredentialProxy 设置单个凭证的出站代理覆盖；空 = 跟随 Provider，direct = 直连。
+func (p *Provider) SetCredentialProxy(id, proxyID string) (*Credential, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.creds {
+		if c.ID != id {
+			continue
+		}
+		c.ProxyID = strings.TrimSpace(proxyID)
+		copy := *c
+		return &copy, true
+	}
+	return nil, false
+}
+
+// credentialProxyID 在锁内读取凭证代理覆盖，避免与 SetCredentialProxy 竞态。
+func (p *Provider) credentialProxyID(c *Credential) string {
+	if c == nil {
+		return ""
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return c.ProxyID
 }
 
 // SetCredentialEnabled 手动启用/禁用单个凭证；启用即清除冷却，用于手动恢复。
@@ -562,7 +638,12 @@ func (p *Provider) SetModelSpecs(specs []ModelSpec) {
 
 // AddCredential 添加一个凭证（管理 API 用）。
 func (p *Provider) AddCredential(secret string) *Credential {
-	c := &Credential{ID: credID(), Secret: secret, Status: CredActive}
+	return p.AddCredentialWithProxy(secret, "")
+}
+
+// AddCredentialWithProxy 添加凭证并指定出站代理覆盖。
+func (p *Provider) AddCredentialWithProxy(secret, proxyID string) *Credential {
+	c := &Credential{ID: credID(), Secret: secret, ProxyID: strings.TrimSpace(proxyID), Status: CredActive}
 	p.mu.Lock()
 	p.creds = append(p.creds, c)
 	p.mu.Unlock()
@@ -570,7 +651,7 @@ func (p *Provider) AddCredential(secret string) *Credential {
 }
 
 // RestoreCredential 恢复持久化凭证；同一 secret 已由配置加载时只更新其元数据。
-func (p *Provider) RestoreCredential(id, secret string, status CredStatus, cooldownUntil time.Time) *Credential {
+func (p *Provider) RestoreCredential(id, secret, proxyID string, status CredStatus, cooldownUntil time.Time) *Credential {
 	if secret == "" {
 		return nil
 	}
@@ -581,6 +662,7 @@ func (p *Provider) RestoreCredential(id, secret string, status CredStatus, coold
 			if id != "" {
 				c.ID = id
 			}
+			c.ProxyID = strings.TrimSpace(proxyID)
 			c.Status = status
 			c.CooldownUntil = cooldownUntil
 			return c
@@ -589,7 +671,7 @@ func (p *Provider) RestoreCredential(id, secret string, status CredStatus, coold
 	if id == "" {
 		id = credID()
 	}
-	c := &Credential{ID: id, Secret: secret, Status: status, CooldownUntil: cooldownUntil}
+	c := &Credential{ID: id, Secret: secret, ProxyID: strings.TrimSpace(proxyID), Status: status, CooldownUntil: cooldownUntil}
 	p.creds = append(p.creds, c)
 	return c
 }
@@ -1267,6 +1349,10 @@ func (p *Provider) Execute(ctx context.Context, req *Request) (*Response, error)
 	}
 
 	snapshot := p.Snapshot()
+	proxyID := snapshot.ProxyID
+	if credProxy := p.credentialProxyID(cred); credProxy != "" {
+		proxyID = credProxy
+	}
 	url := JoinURL(snapshot.BaseURL, req.Path)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(req.Body))
 	if err != nil {
@@ -1344,7 +1430,7 @@ func (p *Provider) Execute(ctx context.Context, req *Request) (*Response, error)
 		}
 	}
 
-	client := upstreamClient(snapshot.PublicOnly)
+	client := upstreamClientFor(snapshot.PublicOnly, proxyID)
 	startedAt := time.Now()
 	resp, err := client.Do(httpReq)
 	if ttfbTimer != nil {

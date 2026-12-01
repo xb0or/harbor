@@ -117,7 +117,7 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 | 容错 | 多凭证 / 多 Provider failover · 冷却 · `Retry-After`（整数秒 + HTTP 日期）· 重试总预算 |
 | 流式 | SSE · 空闲心跳保活 · `X-Accel-Buffering: no` · 客户端断开即释放 |
 | 可观测 | `X-Request-Id` 贯穿 · 请求审计落库 · 实时请求状态 · 系统日志 · 管理台九页 · p50/p95 等待 |
-| 出站 | 全局 HTTP / SOCKS5 手动代理 · Clash 订阅多协议导入（SS/SSR/VMess/VLESS/Trojan/Hysteria/Hysteria2/TUIC/Snell 等） · 直连/代理切换 |
+| 出站 | 全局 HTTP / SOCKS5 手动代理 · Clash 订阅多协议导入（SS/SSR/VMess/VLESS/Trojan/Hysteria/Hysteria2/TUIC/Snell 等） · Provider / 凭证两级代理覆盖 · 直连/代理切换 |
 | 上游请求头 | 按 Provider 自定义请求头 · 可选透传客户端请求头（过滤鉴权/Cookie/连接级头） |
 | 持久化 | SQLite 可选 · 凭证 AES-256-GCM · 运行设置热改落库 |
 | 部署 | 单二进制 / Dockerfile / Zeabur / Fly.io / 反向代理 |
@@ -125,6 +125,8 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 ### 多协议代理
 
 HTTP / SOCKS5 使用内置轻量拨号器；Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria / Hysteria2 / TUIC / Snell / WireGuard 等通过 [Mihomo](https://github.com/metacubex/mihomo) 出站适配器拨号（Mihomo 为 GPL-3.0）。导入后会保留协议参数，列表只展示节点元信息，不会回显 UUID / 密码等敏感字段。
+
+代理出口按 **凭证 > Provider > 全局** 的顺序覆盖：Provider 设置面板可选「跟随全局 / 直连 / 指定节点」，每个凭证还能单独选择「跟随上游 / 直连 / 指定节点」。未覆盖时沿用网络页的全局模式。
 
 ## 管理台
 

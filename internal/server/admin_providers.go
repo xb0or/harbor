@@ -20,6 +20,7 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		Hint          string `json:"hint,omitempty"`
 		Status        string `json:"status"`
 		State         string `json:"state"`
+		ProxyID       string `json:"proxy_id,omitempty"`
 		CooldownUntil string `json:"cooldown_until,omitempty"`
 	}
 	type provView struct {
@@ -34,6 +35,7 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 		TPD         int64             `json:"tpd"`
 		Headers     map[string]string `json:"headers,omitempty"`
 		PassHeaders bool              `json:"pass_headers"`
+		ProxyID     string            `json:"proxy_id,omitempty"`
 		Enabled     bool              `json:"enabled"`
 		Available   bool              `json:"available"`
 		NextRecover string            `json:"next_recover,omitempty"`
@@ -47,11 +49,12 @@ func (s *Server) handleListProviders(w http.ResponseWriter, r *http.Request) {
 			Models: view.Models, Concurrency: view.Concurrency, RPM: view.RPM,
 			TPM: view.TPM, TPH: view.TPH, TPD: view.TPD,
 			Headers: view.Headers, PassHeaders: view.PassHeaders,
+			ProxyID: view.ProxyID,
 			Enabled: !view.Disabled, Available: p.Available(),
 		}
 		v.NextRecover = p.NextRecover().Format(time.RFC3339)
 		for _, c := range p.Credentials() {
-			cv := credView{ID: c.ID, Hint: credHint(c.Secret), Status: c.StatusLabel(), State: credState(c.Status)}
+			cv := credView{ID: c.ID, Hint: credHint(c.Secret), Status: c.StatusLabel(), State: credState(c.Status), ProxyID: c.ProxyID}
 			if !c.CooldownUntil.IsZero() {
 				cv.CooldownUntil = c.CooldownUntil.Format(time.RFC3339)
 			}
@@ -98,6 +101,7 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		TPD         int64             `json:"tpd"`
 		Headers     map[string]string `json:"headers"`
 		PassHeaders bool              `json:"pass_headers"`
+		ProxyID     string            `json:"proxy_id"`
 		Enabled     *bool             `json:"enabled"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -117,6 +121,10 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
 		return
 	}
+	if err := s.validateProxyID(req.ProxyID); err != nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
+		return
+	}
 	if _, exists := s.mgr.Get(req.Name); exists {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "provider already exists"})
 		return
@@ -127,6 +135,7 @@ func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request) {
 	// 管理台创建的上游走连接层 SSRF 防护（只连公网地址）。
 	p.SetPublicOnly(true)
 	p.UpdateHeaders(req.Headers, req.PassHeaders)
+	p.SetProxyID(req.ProxyID)
 	if req.Enabled != nil {
 		p.SetEnabled(*req.Enabled)
 	}
@@ -156,6 +165,7 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 		TPD         *int64            `json:"tpd"`
 		Headers     map[string]string `json:"headers"`
 		PassHeaders *bool             `json:"pass_headers"`
+		ProxyID     *string           `json:"proxy_id"`
 		Enabled     *bool             `json:"enabled"`
 		Type        *string           `json:"type"`
 	}
@@ -163,6 +173,12 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if err := dec.Decode(&req); err != nil {
 		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
 		return
+	}
+	if req.ProxyID != nil {
+		if err := s.validateProxyID(*req.ProxyID); err != nil {
+			s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
+			return
+		}
 	}
 	if req.BaseURL != nil && *req.BaseURL != "" {
 		if _, err := validatePublicProviderURL(*req.BaseURL); err != nil {
@@ -177,6 +193,9 @@ func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Enabled != nil {
 		p.SetEnabled(*req.Enabled)
+	}
+	if req.ProxyID != nil {
+		p.SetProxyID(*req.ProxyID)
 	}
 	if req.Models != nil {
 		p.UpdateModels(req.Models)
@@ -262,7 +281,8 @@ func (s *Server) handleAddCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Secret string `json:"secret"`
+		Secret  string `json:"secret"`
+		ProxyID string `json:"proxy_id"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err := dec.Decode(&req); err != nil {
@@ -273,7 +293,11 @@ func (s *Server) handleAddCredential(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, s.newRequestID(), invalidRequestErr("secret required"))
 		return
 	}
-	c := p.AddCredential(req.Secret)
+	if err := s.validateProxyID(req.ProxyID); err != nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
+		return
+	}
+	c := p.AddCredentialWithProxy(req.Secret, req.ProxyID)
 	if s.store != nil {
 		s.persistSingleCredential(p.Name, c)
 	}
@@ -363,6 +387,36 @@ func (s *Server) handleSetCredentialEnabled(w http.ResponseWriter, r *http.Reque
 	}
 	s.persistSingleCredential(name, c)
 	writeJSON(w, http.StatusOK, map[string]any{"id": credID, "enabled": *req.Enabled, "state": credState(c.Status)})
+}
+
+// handleSetCredentialProxy PUT /api/providers/{name}/credentials/{credID}/proxy
+func (s *Server) handleSetCredentialProxy(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	credID := r.PathValue("credID")
+	p, ok := s.mgr.Get(name)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "provider not found"})
+		return
+	}
+	var req struct {
+		ProxyID string `json:"proxy_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
+		return
+	}
+	req.ProxyID = strings.TrimSpace(req.ProxyID)
+	if err := s.validateProxyID(req.ProxyID); err != nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
+		return
+	}
+	c, ok := p.SetCredentialProxy(credID, req.ProxyID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "credential not found"})
+		return
+	}
+	s.persistSingleCredential(name, c)
+	writeJSON(w, http.StatusOK, map[string]any{"id": credID, "proxy_id": c.ProxyID})
 }
 
 // validateUpstreamHeaders 校验自定义上游请求头，阻止换行注入与危险头。
