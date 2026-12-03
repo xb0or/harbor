@@ -154,6 +154,11 @@ func parseModelSpecPayload(raw []json.RawMessage) ([]provider.ModelSpec, error) 
 	return provider.NormalizeSpecs(specs), nil
 }
 
+// handleAvailableModels GET /api/models/available —— 密钥白名单可选的公开模型。
+func (s *Server) handleAvailableModels(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"models": s.mgr.PublicModels()})
+}
+
 // handleProbeProviderModels POST /api/providers/{name}/models/probe
 // 用已保存的凭证向上游 GET /models，返回上游实际提供的模型名（用于「未声明」比对）。
 func (s *Server) handleProbeProviderModels(w http.ResponseWriter, r *http.Request) {
@@ -281,6 +286,13 @@ func (s *Server) handleModelMap(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Upstream == "" {
 		req.Upstream = req.Unified
+	}
+	if action == "add" {
+		p, _ := s.mgr.Get(req.Provider)
+		if spec, declared := p.ModelSpec(req.Upstream); !declared || !spec.IsEnabled() {
+			s.writeError(w, s.newRequestID(), invalidRequestErr("模型 "+req.Upstream+" 未在 "+req.Provider+" 的模型管理中启用"))
+			return
+		}
 	}
 
 	existing := s.mgr.Routes()[req.Unified]

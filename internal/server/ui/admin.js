@@ -76,6 +76,8 @@
     queue: null,
     reqs: { rows: [], total: 0, limit: 50, offset: 0, q: "", status: "", range: "today", provider: "", model: "", key: "" },
     keys: [],
+    keyModels: [],
+    keyModelsLoaded: false,
     providers: [],
     models: { provider: "", rows: [], q: "", status: "all", view: "all", pick: {}, pickQ: "", probe: null, cols: { ctx: true, caps: true } },
     proxy: { mode: "direct", active: "", nodes: [], clash_url: "", loaded: false },
@@ -219,6 +221,25 @@
     if (!node) return;
     var fn = changes[node.getAttribute("data-change")];
     if (fn) fn(node);
+  });
+
+  document.addEventListener("input", function (ev) {
+    var input = ev.target.closest("[data-key-model-search]");
+    if (!input) return;
+    filterKeyModelPicker(input.closest("[data-key-model-picker]"), input.value);
+  });
+
+  document.addEventListener("click", function (ev) {
+    if (ev.target.closest("[data-key-model-picker]")) return;
+    closeKeyModelPickers();
+  });
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.target.closest("[data-key-model-search]") && ev.key === "Enter") {
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === "Escape") closeKeyModelPickers();
   });
 
   actions["modal.close"] = closeModal;
@@ -760,18 +781,107 @@
     k = k || {};
     return '<form data-form="key.create">' +
       '<label class="field"><span>名称</span><input class="ctl" name="name" maxlength="64" placeholder="例如 生产环境 / 笔记本" value="' + esc(k.name || "") + '"></label>' +
-      '<label class="field"><span>允许的模型（可选）</span><input class="ctl" name="models" placeholder="留空 = 全部模型，多个用逗号分隔" value="' + esc((k.allowed_models || []).join(", ")) + '"></label>' +
+      '<div class="field"><span>允许的模型（可选）</span>' + keyModelPicker(k.allowed_models) + '<span class="hint">留空 = 全部模型；支持多选和关键字搜索。</span></div>' +
       '<label class="field"><span>到期时间（可选）</span><input class="ctl" type="datetime-local" name="expires_at" value="' + esc(keyDateTimeValue(k.expires_at)) + '"><span class="hint">留空 = 永不过期；到期后自动拒绝请求。</span></label>' +
       (k.id ? '<p class="hint mono">' + esc(k.id) + '</p>' : '<p class="hint">创建后完整 Key 只显示一次，但之后仍可在列表中再次复制。</p>') +
       '</form>';
   }
 
-  actions["key.create"] = function () {
-    openModal({
-      title: "创建密钥",
-      body: keyFormBody(null),
-      foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" data-act="key.createSubmit">创建</button>'
+  async function ensureKeyModels() {
+    if (state.keyModelsLoaded) return;
+    var data = await api("/api/models/available");
+    state.keyModels = (data.models || []).slice().sort();
+    state.keyModelsLoaded = true;
+  }
+
+  function keyModelPicker(selected) {
+    selected = selected || [];
+    var models = (state.keyModels || []).slice();
+    selected.forEach(function (m) { if (models.indexOf(m) < 0) models.push(m); });
+    var options = models.map(function (m) {
+      var on = selected.indexOf(m) >= 0;
+      var stale = (state.keyModels || []).indexOf(m) < 0;
+      return '<label class="ms-option' + (stale ? " stale" : "") + '" data-key-model-option data-ms-text="' + esc(m.toLowerCase()) + '">' +
+        '<input type="checkbox" data-change="keyModel.pick" value="' + esc(m) + '"' + (on ? " checked" : "") + '>' +
+        '<span>' + esc(m) + (stale ? ' <em>已失效</em>' : "") + '</span></label>';
+    }).join("");
+    var label = selected.length === 0 ? "全部模型" : (selected.length === 1 ? selected[0] : "已选 " + selected.length + " 个模型");
+    return '<div class="ms" data-key-model-picker>' +
+      '<button type="button" class="ctl ms-trigger" data-act="keyModel.toggle" aria-expanded="false"><span data-key-model-label>' + esc(label) + '</span>' + icon("arrow-down") + '</button>' +
+      '<div class="ms-panel" data-key-model-panel hidden>' +
+      '<input class="ctl ms-search" data-key-model-search placeholder="搜索模型…" autocomplete="off">' +
+      '<div class="ms-options">' + (options || '<p class="hint">暂无可用模型</p>') + '</div>' +
+      '<div class="ms-empty" hidden>没有匹配模型</div>' +
+      '<div class="ms-foot"><button type="button" class="btn ghost sm" data-act="keyModel.clear">清空（= 全部模型）</button></div>' +
+      '</div></div>';
+  }
+
+  function updateKeyModelPicker(ms) {
+    if (!ms) return;
+    var checked = $$("[data-key-model-option] input:checked", ms);
+    var label = $("[data-key-model-label]", ms);
+    if (!label) return;
+    if (checked.length === 0) label.textContent = "全部模型";
+    else if (checked.length === 1) label.textContent = checked[0].value;
+    else label.textContent = "已选 " + checked.length + " 个模型";
+  }
+
+  function filterKeyModelPicker(ms, query) {
+    if (!ms) return;
+    var q = String(query || "").trim().toLowerCase();
+    var any = false;
+    $$("[data-key-model-option]", ms).forEach(function (node) {
+      var hit = !q || (node.getAttribute("data-ms-text") || "").indexOf(q) >= 0;
+      node.hidden = !hit;
+      if (hit) any = true;
     });
+    var empty = $("[data-ms-empty]", ms);
+    if (empty) empty.hidden = any;
+  }
+
+  function closeKeyModelPickers(except) {
+    $$("[data-key-model-picker]").forEach(function (ms) {
+      if (ms === except) return;
+      var panel = $("[data-key-model-panel]", ms);
+      if (panel) panel.hidden = true;
+      var trigger = $('[data-act="keyModel.toggle"]', ms);
+      if (trigger) trigger.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  actions["keyModel.toggle"] = function (btn) {
+    var ms = btn.closest("[data-key-model-picker]");
+    if (!ms) return;
+    var panel = $("[data-key-model-panel]", ms);
+    var open = panel.hidden;
+    closeKeyModelPickers(ms);
+    panel.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      var search = $("[data-key-model-search]", ms);
+      if (search) { search.value = ""; filterKeyModelPicker(ms, ""); search.focus(); }
+    }
+  };
+
+  changes["keyModel.pick"] = function (input) {
+    updateKeyModelPicker(input.closest("[data-key-model-picker]"));
+  };
+
+  actions["keyModel.clear"] = function (btn) {
+    var ms = btn.closest("[data-key-model-picker]");
+    if (!ms) return;
+    $$("[data-key-model-option] input", ms).forEach(function (input) { input.checked = false; });
+    updateKeyModelPicker(ms);
+  };
+
+  actions["key.create"] = function () {
+    ensureKeyModels().then(function () {
+      openModal({
+        title: "创建密钥",
+        body: keyFormBody(null),
+        foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" data-act="key.createSubmit">创建</button>'
+      });
+    }).catch(function (e) { toast(e.message, true); });
   };
 
   forms["key.create"] = function () {
@@ -785,13 +895,13 @@
   };
 
   function keyFormPayload(form) {
-    var raw = (form.querySelector('[name="models"]').value || "").trim();
+    var picker = form.querySelector("[data-key-model-picker]");
+    var checked = picker ? $$("[data-key-model-option] input:checked", picker) : [];
     var body = {
       name: (form.querySelector('[name="name"]').value || "").trim(),
-      expires_at: (form.querySelector('[name="expires_at"]').value || "").trim()
+      expires_at: (form.querySelector('[name="expires_at"]').value || "").trim(),
+      allowed_models: checked.map(function (input) { return input.value; })
     };
-    if (raw) body.allowed_models = raw.split(/[,，\s]+/).filter(Boolean);
-    else body.allowed_models = [];
     return body;
   }
 
@@ -826,22 +936,24 @@
   actions["key.edit"] = function (btn) {
     var id = btn.getAttribute("data-id");
     var key = state.keys.filter(function (k) { return k.id === id; })[0] || {};
-    openModal({
-      title: "编辑密钥",
-      body: keyFormBody(key),
-      foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" id="key-save">保存</button>',
-      onMount: function () {
-        $("#key-save").onclick = function () {
-          var btn2 = this;
-          busy(btn2, async function () {
-            await api("/api/keys/" + encodeURIComponent(id), { method: "PUT", body: JSON.stringify(keyFormPayload($('[data-form="key.create"]'))) });
-            closeModal();
-            toast("密钥信息已更新");
-            await loadKeys();
-          });
-        };
-      }
-    });
+    ensureKeyModels().then(function () {
+      openModal({
+        title: "编辑密钥",
+        body: keyFormBody(key),
+        foot: '<button type="button" class="btn ghost" data-act="modal.close">取消</button><button type="button" class="btn" id="key-save">保存</button>',
+        onMount: function () {
+          $("#key-save").onclick = function () {
+            var btn2 = this;
+            busy(btn2, async function () {
+              await api("/api/keys/" + encodeURIComponent(id), { method: "PUT", body: JSON.stringify(keyFormPayload($('[data-form="key.create"]'))) });
+              closeModal();
+              toast("密钥信息已更新");
+              await loadKeys();
+            });
+          };
+        }
+      });
+    }).catch(function (e) { toast(e.message, true); });
   };
 
   actions["key.ban"] = function (btn) {
@@ -1900,6 +2012,9 @@
       '<section class="card"><div class="card-head"><div><h3>Clash 订阅</h3><p>粘贴 Clash 订阅链接，导入其中的 HTTP/SOCKS5/SS/VMess/VLESS/Trojan/Hysteria2/TUIC 等节点。</p></div></div><div class="card-body">' +
       '<label class="field"><span>订阅链接</span><input class="ctl mono" id="proxy-clash-url" placeholder="https://example.com/clash.yaml" value="' + esc(p.clash_url) + '"></label>' +
       '<div class="setting-foot"><button type="button" class="btn ghost" data-act="proxy.clash">' + icon("arrow-down") + "导入节点</button></div></div></section>" +
+      '<section class="card"><div class="card-head"><div><h3>批量导入代理链接</h3><p>每行一个链接，支持 socks5://、socks5h://、http://、https://；可带用户名密码。</p></div></div><div class="card-body">' +
+      '<label class="field"><span>代理链接</span><textarea class="ctl mono" id="proxy-urls" rows="5" placeholder="socks5://user:pass@127.0.0.1:1080&#10;http://user:pass@proxy.example.com:8080"></textarea></label>' +
+      '<div class="setting-foot"><button type="button" class="btn ghost" data-act="proxy.importUrls">' + icon("arrow-down") + "导入链接</button></div></div></section>" +
       '<section class="card"><div class="card-head"><div><h3>代理节点</h3><p>选择当前节点；删除后记得保存。</p></div></div>' +
       '<div class="table-wrap">' + (rows ? '<table class="table"><thead><tr><th></th><th>名称</th><th>类型</th><th>地址</th><th>用户名</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>" :
         emptyState("arrow-down", "还没有代理节点", "添加 HTTP / SOCKS5 节点，或从 Clash 订阅导入。")) + "</div>" +
@@ -1977,6 +2092,22 @@
       renderProxy();
       await persistProxy();
       toast("已导入并保存 " + (data.nodes || []).length + " 个节点，点节点行「使用」启用");
+    });
+  };
+
+  actions["proxy.importUrls"] = function (btn) {
+    var input = $("#proxy-urls");
+    var text = input ? input.value.trim() : "";
+    if (!text) { toast("请粘贴代理链接", true); return; }
+    busy(btn, async function () {
+      var data = await api("/api/proxy/import-urls", { method: "POST", body: JSON.stringify({ text: text }) });
+      var byID = {};
+      state.proxy.nodes.forEach(function (n) { byID[n.id] = n; });
+      (data.nodes || []).forEach(function (n) { byID[n.id] = n; });
+      state.proxy.nodes = Object.keys(byID).map(function (id) { return byID[id]; });
+      renderProxy();
+      await persistProxy();
+      toast("已导入并保存 " + (data.nodes || []).length + " 个代理节点，点节点行「使用」启用");
     });
   };
 
@@ -2228,10 +2359,6 @@
 
   el.logout.onclick = logout;
   el.modalClose.onclick = closeModal;
-
-  el.modal.addEventListener("click", function (ev) {
-    if (ev.target === el.modal) closeModal();
-  });
 
   document.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape") {

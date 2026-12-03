@@ -266,3 +266,21 @@ func (s *Server) handleProxyClash(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
 }
+
+// handleProxyImportURLs POST /api/proxy/import-urls —— 批量解析 socks5/http(s) 代理链接。
+func (s *Server) handleProxyImportURLs(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(&req); err != nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
+		return
+	}
+	nodes, err := netproxy.ParseProxyURLs(req.Text)
+	if err != nil {
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
+}

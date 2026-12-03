@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,22 @@ func TestSetRouteRejectsUndeclaredUpstream(t *testing.T) {
 	status, raw = adminCall(t, http.MethodPost, ts.URL+"/api/routes", `{"model":"mock-1","mappings":[{"provider":"mock","upstream_model":"mock-1"}]}`)
 	if status != http.StatusOK {
 		t.Fatalf("declared route status=%d body=%s", status, raw)
+	}
+}
+
+func TestAvailableModelsAPI(t *testing.T) {
+	up := newMockUpstream(10 * time.Millisecond)
+	ups := httptest.NewServer(up.Handler())
+	defer ups.Close()
+	srv, _, _ := buildTestServerWithServer(t, testConfig(), ups)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	status, raw := adminCall(t, http.MethodGet, ts.URL+"/api/models/available", "")
+	if status != http.StatusOK {
+		t.Fatalf("available models status=%d body=%s", status, raw)
+	}
+	if !strings.Contains(string(raw), `"mock-1"`) {
+		t.Fatalf("available models = %s", raw)
 	}
 }

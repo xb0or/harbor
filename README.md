@@ -109,7 +109,7 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 | 分组 | 能力 |
 | --- | --- |
 | 协议 | `POST /v1/chat/completions` 直通；`/v1/responses`、`/v1/messages` 桥接到 chat/completions；`/v1/embeddings`；`GET /v1/models`（带上下文与能力元数据） |
-| 鉴权 | Harbor Key（sha256）· 命名/到期时间 · 模型白名单 · 列表内再次复制 · 封禁 / 解封 |
+| 鉴权 | Harbor Key（sha256）· 命名/到期时间 · 模型白名单（可搜索多选下拉） · 列表内再次复制 · 封禁 / 解封 |
 | 额度 | Provider 级 `concurrency` / `rpm` / `tpm` / `tph` / `tpd`，≤0 表示不限；模型管理页可按上游模型设置并发系数 |
 | 上游管理 | 启用/停用开关 · 手动恢复 Provider 与凭证 · 设置面板（连接/凭证/请求头/限流） · 拖动优先级 |
 | 模型测试 | 模型页一键向上游发真实请求 · 可选凭证/思考等级/流式 · 失败不冷却生产凭证 |
@@ -130,7 +130,7 @@ HTTP / SOCKS5 使用内置轻量拨号器；Clash 订阅中的 SS / SSR / VMess 
 
 ## 管理台
 
-管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，每行有启用开关、状态、凭证数与「设置」面板；拖动行即可调整优先级，未可用时可点「恢复」重新启用并清空全部凭证冷却。模型页每行可打开「测试模型」，向上游发一次真实请求并查看思考/正文/用量。显式映射的目标必须已在上游模型管理中声明并启用；否则不会出现在 `/v1/models`，也不会参与路由，旧映射不会继续生效。网络页支持 HTTP / SOCKS5 手动节点，以及 Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / Snell 等类型；日志页展示 SQLite 中最近 5000 条系统日志（进程内仍保留最近 2000 条环形缓冲）。
+管理台入口默认 `/harbor-console`（可在设置页热改）：概览 / 队列 / 请求 / 密钥 / 上游 / 模型 / 网络 / 日志 / 设置。同源、无 CDN、无外部字体，CSP 为 `default-src 'self'`，不写行内样式；token 只存 `sessionStorage`，不进 URL、不落 Cookie。上游页为列表，每行有启用开关、状态、凭证数与「设置」面板；拖动行即可调整优先级，未可用时可点「恢复」重新启用并清空全部凭证冷却。模型页每行可打开「测试模型」，向上游发一次真实请求并查看思考/正文/用量。显式映射的目标必须已在上游模型管理中声明并启用；否则不会出现在 `/v1/models`，也不会参与路由，旧映射不会继续生效。网络页支持 HTTP / SOCKS5 手动节点、批量导入 `socks5://` / `socks5h://` / `http://` / `https://` 代理链接，以及 Clash 订阅中的 SS / SSR / VMess / VLESS / Trojan / Hysteria2 / TUIC / Snell 等类型；日志页展示 SQLite 中最近 5000 条系统日志（进程内仍保留最近 2000 条环形缓冲）。
 
 设置页的热改项立即生效，写进 `settings` 表的 `runtime` 键，重启后由 `ApplyStoredSettings` 重放（存储优先于 yaml）：
 
