@@ -153,7 +153,7 @@ func TestUI_Pages(t *testing.T) {
 	if !strings.Contains(js, "model.copy") || !strings.Contains(js, "copyText") {
 		t.Fatal("GET /admin.js model name must support click-to-copy")
 	}
-	for _, want := range []string{"loadProxy", "loadLogs", "/api/providers/order", "pass_headers", "/api/logs", "req-detail", "req-section", "req-hero", "req-metric", "prov.settings", "prov.enabled", "prov.restore", "model.test", "ps-grid", "model-test-run", "key.copy", "key.copySecret", "keyFormBody", "proxy.mode", "proxy.active", "proxy-current", "proxyOptions", "prov.credProxy", "proxy_id", "keyModel.toggle", "data-key-model-search", "/api/models/available", "proxy.importUrls", "/api/proxy/import-urls", "proxy-urls"} {
+	for _, want := range []string{"loadProxy", "loadLogs", "/api/providers/order", "pass_headers", "/api/logs", "req-detail", "req-section", "req-hero", "req-metric", "prov.settings", "prov.enabled", "prov.restore", "model.test", "ps-grid", "model-test-run", "key.copy", "key.copySecret", "keyFormBody", "proxy.mode", "proxy.active", "proxy-current", "proxyOptions", "prov.credProxy", "proxy_id", "keyModel.toggle", "data-key-model-search", "/api/models/available", "proxy.importUrls", "/api/proxy/import-urls", "proxy-urls", "toISOString"} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("GET /admin.js missing feature marker %q", want)
 		}

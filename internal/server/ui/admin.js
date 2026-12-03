@@ -782,7 +782,7 @@
     return '<form data-form="key.create">' +
       '<label class="field"><span>名称</span><input class="ctl" name="name" maxlength="64" placeholder="例如 生产环境 / 笔记本" value="' + esc(k.name || "") + '"></label>' +
       '<div class="field"><span>允许的模型（可选）</span>' + keyModelPicker(k.allowed_models) + '<span class="hint">留空 = 全部模型；支持多选和关键字搜索。</span></div>' +
-      '<label class="field"><span>到期时间（可选）</span><input class="ctl" type="datetime-local" name="expires_at" value="' + esc(keyDateTimeValue(k.expires_at)) + '"><span class="hint">留空 = 永不过期；到期后自动拒绝请求。</span></label>' +
+      '<label class="field"><span>到期时间（可选）</span><input class="ctl" type="datetime-local" name="expires_at" value="' + esc(keyDateTimeValue(k.expires_at)) + '"><span class="hint">按当前浏览器时区填写；留空 = 永不过期，到期后自动拒绝请求。</span></label>' +
       (k.id ? '<p class="hint mono">' + esc(k.id) + '</p>' : '<p class="hint">创建后完整 Key 只显示一次，但之后仍可在列表中再次复制。</p>') +
       '</form>';
   }
@@ -897,9 +897,16 @@
   function keyFormPayload(form) {
     var picker = form.querySelector("[data-key-model-picker]");
     var checked = picker ? $$("[data-key-model-option] input:checked", picker) : [];
+    var rawExpiry = (form.querySelector('[name="expires_at"]').value || "").trim();
+    var expiresAt = "";
+    if (rawExpiry) {
+      var expiry = new Date(rawExpiry);
+      if (isNaN(expiry.getTime())) throw new Error("到期时间无效");
+      expiresAt = expiry.toISOString();
+    }
     var body = {
       name: (form.querySelector('[name="name"]').value || "").trim(),
-      expires_at: (form.querySelector('[name="expires_at"]').value || "").trim(),
+      expires_at: expiresAt,
       allowed_models: checked.map(function (input) { return input.value; })
     };
     return body;

@@ -10,6 +10,17 @@ import (
 	"time"
 )
 
+func TestParseKeyExpiryKeepsOffset(t *testing.T) {
+	got, err := parseKeyExpiry("2030-01-01T00:00:00+08:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2029, 12, 31, 16, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Fatalf("expiry = %s, want %s", got, want)
+	}
+}
+
 func TestKeyMetadataCopyAndExpiryAPI(t *testing.T) {
 	up := newMockUpstream(10 * time.Millisecond)
 	ups := httptest.NewServer(up.Handler())
