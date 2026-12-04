@@ -18,6 +18,30 @@
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
 
+  // 局部重绘会把搜索框一起替换掉；在重绘前记录焦点与光标，重绘后恢复，
+  // 避免每输入一个字符都要重新点击输入框。
+  function captureFocus(id) {
+    var node = document.activeElement;
+    if (!node || node.id !== id) return null;
+    var snap = { id: id, value: node.value };
+    try {
+      snap.start = node.selectionStart;
+      snap.end = node.selectionEnd;
+    } catch (e) { /* 非文本输入框 */ }
+    return snap;
+  }
+
+  function restoreFocus(snap) {
+    if (!snap) return;
+    var node = document.getElementById(snap.id);
+    if (!node) return;
+    if (snap.value != null && node.value !== snap.value) node.value = snap.value;
+    node.focus();
+    if (typeof snap.start === "number" && node.setSelectionRange) {
+      try { node.setSelectionRange(snap.start, snap.end); } catch (e) { /* ignore */ }
+    }
+  }
+
   function esc(v) {
     return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -532,6 +556,7 @@
   }
 
   function renderRequests() {
+    var focus = captureFocus("req-q");
     var r = state.reqs;
     var opt = state.reqOptions || { providers: [], keys: [], models: [], routes: [] };
     var rows = r.rows.map(function (it) {
@@ -576,14 +601,14 @@
     if (input) {
       input.oninput = function () {
         clearTimeout(state.reqTimer);
-        var v = input.value;
+        state.reqs.q = input.value;
+        state.reqs.offset = 0;
         state.reqTimer = setTimeout(function () {
-          state.reqs.q = v;
-          state.reqs.offset = 0;
           loadRequests().catch(function (e) { toast(e.message, true); });
         }, 280);
       };
     }
+    restoreFocus(focus);
   }
 
   changes["req.filter"] = function (select) {
@@ -1400,6 +1425,7 @@
   }
 
   function renderModels() {
+    var focus = captureFocus("model-q");
     var m = state.models;
     var rows = m.rows;
     var q = (m.q || "").toLowerCase();
@@ -1446,15 +1472,9 @@
       input.oninput = function () {
         m.q = input.value;
         renderModels();
-        var again = $("#model-q");
-        if (again) {
-          again.focus();
-          var v = again.value;
-          again.value = "";
-          again.value = v;
-        }
       };
     }
+    restoreFocus(focus);
   }
 
   var CTX_OPTIONS = [[0, "—"], [32768, "32K"], [65536, "64K"], [131072, "128K"], [200000, "200K"], [262144, "256K"], [524288, "512K"], [1048576, "1M"]];
@@ -1874,6 +1894,7 @@
   }
 
   function renderProbe() {
+    var focus = captureFocus("probe-q");
     var wrap = $("#probe-wrap");
     if (!wrap) return;
     var probe = state.models.probe || { models: [], declared: [] };
@@ -1904,6 +1925,7 @@
       imp.disabled = picked.length === 0;
       imp.textContent = picked.length ? "导入 " + picked.length + " 个" : "导入";
     }
+    restoreFocus(focus);
   }
 
   changes["probe.pick"] = function (input) {
