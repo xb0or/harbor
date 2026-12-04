@@ -39,6 +39,7 @@ func (s *Server) registerAdmin(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/keys/{id}", withAuth(s.handleDeleteKey))
 	mux.HandleFunc("PUT /api/keys/{id}", withAuth(s.handleUpdateKey))
 	mux.HandleFunc("GET /api/keys/{id}/secret", withAuth(s.handleKeySecret))
+	mux.HandleFunc("POST /api/keys/{id}/rotate", withAuth(s.handleRotateKey))
 	mux.HandleFunc("POST /api/keys/{id}/ban", withAuth(s.handleBanKey))
 	mux.HandleFunc("POST /api/keys/{id}/unban", withAuth(s.handleUnbanKey))
 	mux.HandleFunc("GET /api/providers", withAuth(s.handleListProviders))

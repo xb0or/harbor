@@ -5,9 +5,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"harbor/internal/db"
+	"harbor/internal/key"
 )
 
 func TestParseKeyExpiryKeepsOffset(t *testing.T) {
@@ -82,5 +86,110 @@ func TestKeyMetadataCopyAndExpiryAPI(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expired key status=%d want 401", resp.StatusCode)
+	}
+}
+
+func keyDataPlaneStatus(t *testing.T, baseURL, secret string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+func TestKeyRotateAPIAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	store, err := db.Open(filepath.Join(dir, "harbor.db"))
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer store.Close()
+	if err := store.Migrate(); err != nil {
+		t.Fatalf("db.Migrate: %v", err)
+	}
+	cfg := testConfig()
+	cfg.Storage.KeyPath = filepath.Join(dir, "harbor.key")
+	up := newMockUpstream(10 * time.Millisecond)
+	ups := httptest.NewServer(up.Handler())
+	defer ups.Close()
+	handler, _ := buildTestServerWithStore(t, cfg, ups, store)
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+
+	future := time.Now().Add(24 * time.Hour).Format(time.RFC3339)
+	status, raw := adminCall(t, http.MethodPost, ts.URL+"/api/keys", `{"name":"轮换 Key","allowed_models":["mock-1"],"expires_at":"`+future+`"}`)
+	if status != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", status, raw)
+	}
+	var created struct {
+		ID     string `json:"id"`
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil || created.ID == "" || created.Secret == "" {
+		t.Fatalf("create parse: %v %s", err, raw)
+	}
+
+	status, raw = adminCall(t, http.MethodPost, ts.URL+"/api/keys/"+created.ID+"/rotate", `{}`)
+	if status != http.StatusOK {
+		t.Fatalf("rotate status=%d body=%s", status, raw)
+	}
+	var rotated struct {
+		ID        string `json:"id"`
+		Prefix    string `json:"prefix"`
+		Secret    string `json:"secret"`
+		Name      string `json:"name"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := json.Unmarshal(raw, &rotated); err != nil {
+		t.Fatalf("rotate parse: %v %s", err, raw)
+	}
+	if rotated.ID != created.ID || rotated.Secret == "" || rotated.Secret == created.Secret {
+		t.Fatalf("rotate response = %+v", rotated)
+	}
+	if rotated.Name != "轮换 Key" || rotated.ExpiresAt == "" || rotated.Prefix != key.Prefix(rotated.Secret) {
+		t.Fatalf("rotate metadata = %+v", rotated)
+	}
+	if got := keyDataPlaneStatus(t, ts.URL, created.Secret); got != http.StatusUnauthorized {
+		t.Fatalf("old secret status=%d want 401", got)
+	}
+	if got := keyDataPlaneStatus(t, ts.URL, rotated.Secret); got != http.StatusOK {
+		t.Fatalf("new secret status=%d want 200", got)
+	}
+
+	rows, err := store.ListKeys()
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	var persisted *db.Key
+	for _, row := range rows {
+		if row.ID == created.ID {
+			persisted = row
+			break
+		}
+	}
+	if persisted == nil {
+		t.Fatalf("rotated key %s not persisted", created.ID)
+	}
+	if persisted.KeyHash != key.Hash(rotated.Secret) || persisted.Prefix != key.Prefix(rotated.Secret) || persisted.Name != "轮换 Key" {
+		t.Fatalf("persisted row = %+v", persisted)
+	}
+	encKey, err := db.LoadOrCreateKey(cfg.Storage.KeyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateKey: %v", err)
+	}
+	plain, err := db.Decrypt(encKey, persisted.SecretEncrypted)
+	if err != nil || plain != rotated.Secret {
+		t.Fatalf("persisted secret = %q, %v", plain, err)
+	}
+	if len(persisted.AllowedModels) != 1 || persisted.AllowedModels[0] != "mock-1" {
+		t.Fatalf("persisted allowed models = %+v", persisted.AllowedModels)
 	}
 }

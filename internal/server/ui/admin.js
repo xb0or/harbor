@@ -787,6 +787,7 @@
         '<div class="key-meta">' + models + '<span class="hint">创建 ' + fmtTime(k.created_at) + '</span><span class="hint">到期 ' + esc(keyExpiryText(k)) + '</span></div></div>' +
         '<div class="key-actions">' +
         '<button type="button" class="btn ghost sm" data-act="key.copy" data-id="' + esc(k.id) + '">' + icon("copy") + '复制 Key</button>' +
+        '<button type="button" class="btn ghost sm" data-act="key.rotate" data-id="' + esc(k.id) + '">' + icon("refresh") + '轮换</button>' +
         '<button type="button" class="btn ghost sm" data-act="key.edit" data-id="' + esc(k.id) + '">编辑</button>' +
         (banned
           ? '<button type="button" class="btn ghost sm" data-act="key.unban" data-id="' + esc(k.id) + '">解封</button>'
@@ -795,9 +796,9 @@
     }).join("");
 
     el.pages.keys.innerHTML =
-      pageHead("HARBOR / KEYS", "访问密钥", "命名、到期时间与模型权限统一管理；列表里可再次复制完整 Key。",
+      pageHead("HARBOR / KEYS", "访问密钥", "命名、到期时间与模型权限统一管理；支持轮换、再次复制与封禁。",
         '<button type="button" class="btn" data-act="key.create">' + icon("plus") + '创建密钥</button>') +
-      '<section class="card"><div class="card-head"><div><h3>密钥列表</h3><p>封禁立即生效；删除会让该 secret 立刻失效。</p></div><span class="badge">' + state.keys.length + ' 个</span></div>' +
+      '<section class="card"><div class="card-head"><div><h3>密钥列表</h3><p>封禁立即生效；轮换会让旧 secret 立即失效；删除后无法恢复。</p></div><span class="badge">' + state.keys.length + ' 个</span></div>' +
       (state.keys.length ? rows : emptyState("key", "还没有密钥", "创建第一个 Key 后，客户端就能用 Bearer 调用 /v1。",
         '<button type="button" class="btn" data-act="key.create">' + icon("plus") + '创建密钥</button>')) + '</section>';
   }
@@ -810,6 +811,12 @@
       '<label class="field"><span>到期时间（可选）</span><input class="ctl" type="datetime-local" name="expires_at" value="' + esc(keyDateTimeValue(k.expires_at)) + '"><span class="hint">按当前浏览器时区填写；留空 = 永不过期，到期后自动拒绝请求。</span></label>' +
       (k.id ? '<p class="hint mono">' + esc(k.id) + '</p>' : '<p class="hint">创建后完整 Key 只显示一次，但之后仍可在列表中再次复制。</p>') +
       '</form>';
+  }
+
+  function keySecretBody(secret, note) {
+    return '<p class="modal-intro">' + esc(note) + '</p>' +
+      '<div class="secret-box"><code>' + esc(secret) + '</code><button type="button" class="btn ghost sm" data-act="key.copySecret" data-secret="' + esc(secret) + '">' + icon("copy") + '复制</button></div>' +
+      '<p class="hint">用法：<span class="mono">Authorization: Bearer &lt;secret&gt;</span></p>';
   }
 
   async function ensureKeyModels() {
@@ -943,9 +950,7 @@
       var data = await api("/api/keys", { method: "POST", body: JSON.stringify(keyFormPayload(form)) });
       openModal({
         title: "密钥已创建",
-        body: '<p class="modal-intro">完整 Key 已生成。以后可在列表中点「复制 Key」再次复制。</p>' +
-          '<div class="secret-box"><code>' + esc(data.secret) + '</code><button type="button" class="btn ghost sm" data-act="key.copySecret" data-secret="' + esc(data.secret) + '">' + icon("copy") + '复制</button></div>' +
-          '<p class="hint">用法：<span class="mono">Authorization: Bearer &lt;secret&gt;</span></p>',
+        body: keySecretBody(data.secret, "完整 Key 已生成。以后可在列表中点「复制 Key」再次复制。"),
         foot: '<button type="button" class="btn" data-act="modal.close">我已保存</button>'
       });
       await loadKeys();
@@ -962,6 +967,29 @@
       var data = await api("/api/keys/" + encodeURIComponent(id) + "/secret");
       await copyText(data.secret);
       toast("已复制 Key");
+    });
+  };
+
+  actions["key.rotate"] = function (btn) {
+    var id = btn.getAttribute("data-id");
+    var key = state.keys.filter(function (k) { return k.id === id; })[0] || {};
+    var rotated = null;
+    confirmAction({
+      title: "轮换密钥",
+      text: "为 “" + (key.name || id) + "” 生成新的 secret。旧 secret 会立即失效；名称、模型权限、到期时间与状态保持不变。",
+      okLabel: "轮换",
+      onOk: async function () {
+        rotated = await api("/api/keys/" + encodeURIComponent(id) + "/rotate", { method: "POST", body: "{}" });
+      },
+      after: function () {
+        if (!rotated) return;
+        openModal({
+          title: "密钥已轮换",
+          body: keySecretBody(rotated.secret, "旧 Key 已立即失效。请更新所有使用该 Key 的客户端；名称、模型权限、到期时间与状态保持不变。"),
+          foot: '<button type="button" class="btn" data-act="modal.close">我已保存</button>'
+        });
+        loadKeys().catch(function (e) { toast(e.message, true); });
+      }
     });
   };
 

@@ -109,7 +109,7 @@ qwen3.8-27b:dev             0.5      # 2 个请求共享 1 个槽
 | 分组 | 能力 |
 | --- | --- |
 | 协议 | `POST /v1/chat/completions` 直通；`/v1/responses`、`/v1/messages` 桥接到 chat/completions；`/v1/embeddings`；`GET /v1/models`（带上下文与能力元数据） |
-| 鉴权 | Harbor Key（sha256）· 命名/到期时间 · 模型白名单（可搜索多选下拉） · 列表内再次复制 · 封禁 / 解封 |
+| 鉴权 | Harbor Key（sha256）· 命名/到期时间 · 模型白名单（可搜索多选下拉） · 列表内再次复制 · 轮换 · 封禁 / 解封 |
 | 额度 | Provider 级 `concurrency` / `rpm` / `tpm` / `tph` / `tpd`，≤0 表示不限；模型管理页可按上游模型设置并发系数 |
 | 上游管理 | 启用/停用开关 · 手动恢复 Provider 与凭证 · 设置面板（连接/凭证/请求头/限流） · 拖动优先级 |
 | 模型测试 | 模型页一键向上游发真实请求 · 可选凭证/思考等级/流式 · 失败不冷却生产凭证 |
@@ -184,7 +184,7 @@ HTTP / SOCKS5 使用内置轻量拨号器；Clash 订阅中的 SS / SSR / VMess 
 | --- | --- |
 | 概览 | `GET /api/stats`、`GET /api/queue` |
 | 请求 | `GET /api/requests`、`GET /api/requests/{id}`（内存近期 + SQLite 回退） |
-| 密钥 | `GET` / `POST /api/keys`、`PUT` / `DELETE /api/keys/{id}`、`POST /api/keys/{id}/ban`、`POST /api/keys/{id}/unban` |
+| 密钥 | `GET` / `POST /api/keys`、`PUT` / `DELETE /api/keys/{id}`、`GET /api/keys/{id}/secret`、`POST /api/keys/{id}/rotate`、`POST /api/keys/{id}/ban`、`POST /api/keys/{id}/unban` |
 | 上游 | `GET` / `POST /api/providers`、`PUT` / `DELETE /api/providers/{name}`、`POST /api/providers/probe-models` |
 | 凭证 | `POST /api/providers/{name}/credentials`、`DELETE /api/providers/{name}/credentials/{credID}` |
 | 模型 | `GET` / `PUT /api/providers/{name}/models`、`POST /api/providers/{name}/models/probe`、`POST /api/model-map`、`GET /api/model-catalog` |

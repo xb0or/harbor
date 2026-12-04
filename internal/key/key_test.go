@@ -43,3 +43,39 @@ func TestRestoreMetadataName(t *testing.T) {
 		t.Fatalf("name = %+v", got)
 	}
 }
+
+func TestRotateKeyPreservesMetadataAndInvalidatesOldSecret(t *testing.T) {
+	s := NewStore()
+	k := s.Add("hr-old-secret-123456", []string{"m"})
+	expires := time.Now().Add(time.Hour).Truncate(time.Second)
+	if updated := s.SetMetadata(k.ID, "生产 Key", expires); updated == nil {
+		t.Fatal("set metadata failed")
+	}
+
+	newSecret := "hr-new-secret-654321"
+	rotated, oldSecret, ok := s.Rotate(k.ID, newSecret)
+	if !ok || rotated == nil {
+		t.Fatal("rotate failed")
+	}
+	if oldSecret != "hr-old-secret-123456" {
+		t.Fatalf("old secret = %q", oldSecret)
+	}
+	if rotated.ID != k.ID || rotated.Name != "生产 Key" || !rotated.ExpiresAt.Equal(expires) {
+		t.Fatalf("metadata changed: %+v", rotated)
+	}
+	if rotated.Hash != Hash(newSecret) || rotated.Prefix != Prefix(newSecret) {
+		t.Fatalf("hash/prefix not rotated: %+v", rotated)
+	}
+	if len(rotated.AllowedModels) != 1 || rotated.AllowedModels[0] != "m" {
+		t.Fatalf("allowed models changed: %+v", rotated.AllowedModels)
+	}
+	if _, err := s.Authenticate("hr-old-secret-123456"); err != ErrUnknown {
+		t.Fatalf("old secret auth error = %v, want ErrUnknown", err)
+	}
+	if got, err := s.Authenticate(newSecret); err != nil || got.ID != k.ID {
+		t.Fatalf("new secret auth = %+v, %v", got, err)
+	}
+	if got, ok := s.SecretFor(k.ID); !ok || got != newSecret {
+		t.Fatalf("SecretFor = %q, %v", got, ok)
+	}
+}

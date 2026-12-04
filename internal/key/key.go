@@ -198,6 +198,35 @@ func (s *Store) SetMetadata(id, name string, expiresAt time.Time) *Key {
 	return nil
 }
 
+// Rotate 替换 Key 的 secret，同时保留 ID、名称、状态、模型白名单与时间元数据。
+// 返回更新后的快照与旧 secret，调用方可在持久化失败时用旧 secret 回滚。
+func (s *Store) Rotate(id, secret string) (*Key, string, bool) {
+	if strings.TrimSpace(secret) == "" {
+		return nil, "", false
+	}
+	newHash := Hash(secret)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for oldHash, k := range s.keys {
+		if k.ID != id {
+			continue
+		}
+		if oldHash != newHash {
+			if existing, ok := s.keys[newHash]; ok && existing.ID != id {
+				return nil, "", false
+			}
+			delete(s.keys, oldHash)
+		}
+		oldSecret := k.Secret
+		k.Hash = newHash
+		k.Prefix = Prefix(secret)
+		k.Secret = secret
+		s.keys[newHash] = k
+		return clone(k), oldSecret, true
+	}
+	return nil, "", false
+}
+
 // SecretFor 返回运行时保留的完整 secret（管理台二次复制用）。
 func (s *Store) SecretFor(id string) (string, bool) {
 	s.mu.RLock()

@@ -163,6 +163,44 @@ func (s *Server) handleKeySecret(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "secret": secret})
 }
 
+// handleRotateKey POST /api/keys/{id}/rotate —— 保留 Key 元数据，替换 secret。
+// 旧 secret 立即失效；新 secret 只在本次响应和后续 /secret 接口中可见。
+func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	secret := "hr-" + randomHex(16)
+	rotated, oldSecret, ok := s.keys.Rotate(id, secret)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "key not found"})
+		return
+	}
+	if s.store != nil {
+		if err := s.persistKeySecret(rotated, secret); err != nil {
+			s.log.Error("persist rotated key failed", "id", id, "err", err.Error())
+			if oldSecret != "" {
+				if _, _, restored := s.keys.Rotate(id, oldSecret); !restored {
+					s.log.Error("rollback rotated key failed", "id", id)
+				}
+			}
+			s.writeError(w, s.newRequestID(), normalize.New(normalize.ErrInternal, "persist rotated key failed"))
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	resp := map[string]any{
+		"id":      rotated.ID,
+		"prefix":  rotated.Prefix,
+		"secret":  secret,
+		"rotated": true,
+	}
+	if rotated.Name != "" {
+		resp["name"] = rotated.Name
+	}
+	if !rotated.ExpiresAt.IsZero() {
+		resp["expires_at"] = rotated.ExpiresAt.Format(time.RFC3339)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func normalizeKeyName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
 	if len(name) > 64 {
