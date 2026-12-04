@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -507,14 +506,9 @@ func (s *Server) handleProbeModels(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, s.newRequestID(), invalidRequestErr("upstream returned "+strconv.Itoa(resp.StatusCode)))
 		return
 	}
-	const maxProbeResponse = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxProbeResponse+1))
+	raw, err := readModelProbeBody(resp.Body)
 	if err != nil {
-		s.writeError(w, s.newRequestID(), invalidRequestErr("read upstream response failed"))
-		return
-	}
-	if len(raw) > maxProbeResponse {
-		s.writeError(w, s.newRequestID(), invalidRequestErr("upstream response too large"))
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
 		return
 	}
 	var body struct {

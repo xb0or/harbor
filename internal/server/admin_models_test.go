@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,5 +82,25 @@ func TestAvailableModelsAPI(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"mock-1"`) {
 		t.Fatalf("available models = %s", raw)
+	}
+}
+
+// TestReadModelProbeBodyAllowsMultiMiBCatalog 回归 1 MiB 上限误伤：
+// infron.ai 等上游的完整模型目录会超过 1 MiB，但远小于新上限。
+func TestReadModelProbeBodyAllowsMultiMiBCatalog(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 2<<20)
+	got, err := readModelProbeBody(bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("2 MiB catalog should be accepted: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("catalog body changed while reading")
+	}
+}
+
+func TestReadModelProbeBodyRejectsOversize(t *testing.T) {
+	_, err := readModelProbeBodyLimit(strings.NewReader("123456789"), 8)
+	if err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("oversize body error = %v", err)
 	}
 }

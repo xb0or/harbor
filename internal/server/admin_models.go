@@ -159,6 +159,26 @@ func (s *Server) handleAvailableModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"models": s.mgr.PublicModels()})
 }
 
+// maxModelProbeBytes 是上游 /models 响应的上限。部分上游会在模型目录中
+// 附带描述、价格与能力信息，实际响应可达数 MB；1 MiB 会误伤正常目录。
+const maxModelProbeBytes = 32 << 20
+
+// readModelProbeBody 读取上游模型目录，并保留明确的大小保护。
+func readModelProbeBody(body io.Reader) ([]byte, error) {
+	return readModelProbeBodyLimit(body, maxModelProbeBytes)
+}
+
+func readModelProbeBodyLimit(body io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read upstream response failed: %w", err)
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("upstream response too large (limit %d MiB)", limit>>20)
+	}
+	return raw, nil
+}
+
 // handleProbeProviderModels POST /api/providers/{name}/models/probe
 // 用已保存的凭证向上游 GET /models，返回上游实际提供的模型名（用于「未声明」比对）。
 func (s *Server) handleProbeProviderModels(w http.ResponseWriter, r *http.Request) {
@@ -196,14 +216,9 @@ func (s *Server) handleProbeProviderModels(w http.ResponseWriter, r *http.Reques
 		s.writeError(w, s.newRequestID(), invalidRequestErr("upstream returned "+http.StatusText(resp.StatusCode)))
 		return
 	}
-	const maxProbe = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxProbe+1))
+	raw, err := readModelProbeBody(resp.Body)
 	if err != nil {
-		s.writeError(w, s.newRequestID(), invalidRequestErr("read upstream response failed"))
-		return
-	}
-	if len(raw) > maxProbe {
-		s.writeError(w, s.newRequestID(), invalidRequestErr("upstream response too large"))
+		s.writeError(w, s.newRequestID(), invalidRequestErr(err.Error()))
 		return
 	}
 	var body struct {
